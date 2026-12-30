@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "abi"
-version = "0.1.0"
+version = "0.4.0"
 
 [[package]]
 name = "bit_field"
@@ -107,7 +107,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "rust_kernel"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "abi",
  "bootloader",

@@ -3,7 +3,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use abi::{Errno, FD_STDERR, FD_STDIN, FD_STDOUT, O_CREATE, O_RDONLY, O_RDWR, O_WRONLY};
+use abi::{Errno, FD_STDERR, FD_STDIN, FD_STDOUT, O_CREATE, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY};
 use spin::{Lazy, Mutex};
 use x86_64::VirtAddr;
 use x86_64::instructions::interrupts;
@@ -199,6 +199,7 @@ pub fn wait_pid(pid: Pid) -> Result<u64, Errno> {
 pub fn open_file(path: &str, flags: u64) -> Result<u64, Errno> {
     let pid = current_pid().ok_or(Errno::PermissionDenied)?;
     let create = flags & O_CREATE != 0;
+    let trunc = flags & O_TRUNC != 0;
     let mode = flags & 0b11;
     let (readable, writable) = match mode {
         O_RDONLY => (true, false),
@@ -212,6 +213,9 @@ pub fn open_file(path: &str, flags: u64) -> Result<u64, Errno> {
             Ok(meta) => {
                 if meta.node_type == crate::vfs::NodeType::Directory {
                     return Err(Errno::InvalidArgument);
+                }
+                if trunc && writable {
+                    fs.truncate(path).map_err(map_vfs_error)?;
                 }
             }
             Err(VfsError::NotFound) if create => {
@@ -269,6 +273,7 @@ pub fn read_fd(fd: u64, dst: &mut [u8]) -> Result<usize, Errno> {
 
     match entry {
         FileDescriptor::Stdin => {
+            keyboard::drain_scancodes_to_stdin();
             let mut count = 0usize;
             for slot in dst.iter_mut() {
                 match keyboard::try_pop_stdin_byte() {
@@ -401,4 +406,35 @@ pub fn adjust_brk(new_brk: u64) -> Result<u64, Errno> {
         pcb.brk_current = new_brk;
         Ok(pcb.brk_current)
     })
+}
+
+/// Lists entries of directory `path` in `ROOT_FS` as newline-separated UTF-8
+/// names written into `dst`.
+pub fn list_dir(path: &str, dst: &mut [u8]) -> Result<usize, Errno> {
+    let entries = vfs::with_root_fs(|fs| fs.list_dir(path).map_err(map_vfs_error))?;
+    let mut written = 0usize;
+    for name in entries {
+        let bytes = name.as_bytes();
+        let needed = bytes.len() + 1;
+        if written + needed > dst.len() {
+            if written == 0 {
+                return Err(Errno::InvalidArgument);
+            }
+            break;
+        }
+        dst[written..written + bytes.len()].copy_from_slice(bytes);
+        dst[written + bytes.len()] = b'\n';
+        written += needed;
+    }
+    Ok(written)
+}
+
+/// Creates a new directory at `path` in the global root VFS.
+pub fn create_dir(path: &str) -> Result<(), Errno> {
+    vfs::with_root_fs(|fs| fs.create_dir(path).map_err(map_vfs_error))
+}
+
+/// Removes a file or empty directory at `path` in the global root VFS.
+pub fn unlink(path: &str) -> Result<(), Errno> {
+    vfs::with_root_fs(|fs| fs.remove(path).map_err(map_vfs_error))
 }

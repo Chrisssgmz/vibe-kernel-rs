@@ -15,6 +15,8 @@ use rust_kernel::{hlt_loop, kprintln};
 static INIT_ELF: &[u8] = include_bytes!("../../userland/target/x86_64-userland/release/init");
 #[cfg(all(not(test), has_userland_hello))]
 static HELLO_ELF: &[u8] = include_bytes!("../../userland/target/x86_64-userland/release/hello");
+#[cfg(all(not(test), has_userland_sh))]
+static SH_ELF: &[u8] = include_bytes!("../../userland/target/x86_64-userland/release/sh");
 
 // SAFETY: `_start` is the unique freestanding entry point expected by
 // `bootloader 0.9` and the linker. Under the x86_64 System V C ABI, the
@@ -38,7 +40,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
 
     // SAFETY: `boot_info` is supplied once by `bootloader 0.9` (`map_physical_memory`).
     let _ = unsafe { memory::init_kernel_memory(boot_info) };
-    kprintln!("Memory (4-level paging, frame allocator & 256 KiB heap) initialized");
+    kprintln!("Memory (4-level paging, frame allocator & 512 KiB heap) initialized");
 
     match AtaPioDrive::probe_primary_master(true) {
         Ok(drive) => {
@@ -72,7 +74,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
                 fs.create_dir("/tmp").expect("create /tmp failed");
 
                 fs.create_file("/etc/motd").expect("create /etc/motd failed");
-                fs.write("/etc/motd", 0, b"Welcome to Rust OS (ABI v2)\n")
+                fs.write("/etc/motd", 0, b"Welcome to Rust OS (ABI v3)\n")
                     .expect("write /etc/motd failed");
 
                 fs.create_file("/bin/init").expect("create /bin/init failed");
@@ -86,12 +88,27 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
                     fs.write("/bin/hello", 0, HELLO_ELF)
                         .expect("write /bin/hello failed");
                 }
+
+                #[cfg(has_userland_sh)]
+                {
+                    fs.create_file("/bin/sh").expect("create /bin/sh failed");
+                    fs.write("/bin/sh", 0, SH_ELF)
+                        .expect("write /bin/sh failed");
+                }
             });
 
             kprintln!("Spawning /bin/init ({} bytes) in isolated CR3...", INIT_ELF.len());
             let pid = process::spawn_from_vfs("/bin/init").expect("failed to spawn /bin/init");
             let exit_code = process::wait_pid(pid).expect("wait_pid(/bin/init) failed");
             kprintln!("/bin/init (pid={}) exited with code {exit_code}", pid.0);
+
+            #[cfg(has_userland_sh)]
+            if exit_code == 0 {
+                kprintln!("Spawning /bin/sh ({} bytes) in isolated CR3...", SH_ELF.len());
+                let sh_pid = process::spawn_from_vfs("/bin/sh").expect("failed to spawn /bin/sh");
+                let sh_code = process::wait_pid(sh_pid).expect("wait_pid(/bin/sh) failed");
+                kprintln!("/bin/sh (pid={}) exited with code {sh_code}", sh_pid.0);
+            }
         }
 
         use rust_kernel::keyboard;

@@ -1,7 +1,7 @@
 #![no_std]
 
 /// Current version of the Ring 0 <-> Ring 3 syscall ABI contract.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 /// Lowest valid virtual address for user-space buffers and mappings (4 MiB).
 pub const USER_SPACE_START: usize = 0x0000_0000_0040_0000;
@@ -23,6 +23,7 @@ pub const O_RDONLY: u64 = 0;
 pub const O_WRONLY: u64 = 1;
 pub const O_RDWR: u64 = 2;
 pub const O_CREATE: u64 = 4;
+pub const O_TRUNC: u64 = 8;
 
 /// Stable syscall numbers shared between Ring 0 (`kernel`) and Ring 3 (`userland`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +40,10 @@ pub enum SyscallNumber {
     Brk = 8,
     Spawn = 9,
     WaitPid = 10,
+    ListDir = 11,
+    Mkdir = 12,
+    Unlink = 13,
+    Yield = 14,
 }
 
 impl SyscallNumber {
@@ -55,6 +60,10 @@ impl SyscallNumber {
             8 => Some(Self::Brk),
             9 => Some(Self::Spawn),
             10 => Some(Self::WaitPid),
+            11 => Some(Self::ListDir),
+            12 => Some(Self::Mkdir),
+            13 => Some(Self::Unlink),
+            14 => Some(Self::Yield),
             _ => None,
         }
     }

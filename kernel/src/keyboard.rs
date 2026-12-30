@@ -25,6 +25,13 @@ static KEYBOARD: Lazy<Mutex<Keyboard<layouts::Us104Key, ScancodeSet1>>> = Lazy::
     ))
 });
 
+/// Initializes the lock-free PS/2 scancode and `FD_STDIN` queues once the
+/// kernel heap is available so IRQ 1 captures keystrokes immediately.
+pub fn init_queues() {
+    SCANCODE_QUEUE.call_once(|| ArrayQueue::new(SCANCODE_QUEUE_CAPACITY));
+    STDIN_QUEUE.call_once(|| ArrayQueue::new(STDIN_QUEUE_CAPACITY));
+}
+
 /// Pushes a decoded input byte into the lock-free `FD_STDIN` buffer.
 pub fn push_stdin_byte(byte: u8) {
     let queue = STDIN_QUEUE.call_once(|| ArrayQueue::new(STDIN_QUEUE_CAPACITY));
@@ -34,6 +41,28 @@ pub fn push_stdin_byte(byte: u8) {
 /// Pops a decoded input byte from `FD_STDIN` without blocking.
 pub fn try_pop_stdin_byte() -> Option<u8> {
     STDIN_QUEUE.get().and_then(|q| q.pop())
+}
+
+/// Returns `true` if at least one decoded byte is waiting in `FD_STDIN`.
+pub fn has_stdin_bytes() -> bool {
+    STDIN_QUEUE.get().is_some_and(|q| !q.is_empty())
+}
+
+/// Drains any pending raw PS/2 scancodes captured by IRQ 1, decodes them into
+/// UTF-8 bytes (`'\n'`, `'\x08'`, printable characters), and pushes them into
+/// `STDIN_QUEUE` for Ring 3 `sys_read(FD_STDIN)`.
+pub fn drain_scancodes_to_stdin() {
+    let Some(queue) = SCANCODE_QUEUE.get() else {
+        return;
+    };
+    while let Some(scancode) = queue.pop() {
+        if let Some(DecodedKey::Unicode(character)) = decode_scancode(scancode) {
+            let mut utf8 = [0u8; 4];
+            for &b in character.encode_utf8(&mut utf8).as_bytes() {
+                push_stdin_byte(b);
+            }
+        }
+    }
 }
 
 /// Pushes a raw PS/2 scancode into the lock-free queue and wakes any waiting

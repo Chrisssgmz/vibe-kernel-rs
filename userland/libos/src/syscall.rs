@@ -72,7 +72,7 @@ pub(crate) fn syscall2(nr: SyscallNumber, arg0: u64, arg1: u64) -> u64 {
 #[inline]
 pub(crate) fn syscall3(nr: SyscallNumber, arg0: u64, arg1: u64, arg2: u64) -> u64 {
     let ret: u64;
-    // SAFETY: Invokes the x86_64 `syscall` instruction per ABI v2 (`RAX` =
+    // SAFETY: Invokes the x86_64 `syscall` instruction per ABI v3 (`RAX` =
     // syscall number, `RDI`/`RSI`/`RDX` = arguments 0..2, `RCX`/`R11` clobbered
     // by hardware, memory may be read or written by the kernel).
     unsafe {
@@ -82,6 +82,27 @@ pub(crate) fn syscall3(nr: SyscallNumber, arg0: u64, arg1: u64, arg2: u64) -> u6
             in("rdi") arg0,
             in("rsi") arg1,
             in("rdx") arg2,
+            lateout("rcx") _,
+            lateout("r11") _,
+        );
+    }
+    ret
+}
+
+#[inline]
+pub(crate) fn syscall4(nr: SyscallNumber, arg0: u64, arg1: u64, arg2: u64, arg3: u64) -> u64 {
+    let ret: u64;
+    // SAFETY: Invokes the x86_64 `syscall` instruction per ABI v3 (`RAX` =
+    // syscall number, `RDI`/`RSI`/`RDX`/`R10` = arguments 0..3, `RCX`/`R11`
+    // clobbered by hardware, memory may be read or written by the kernel).
+    unsafe {
+        asm!(
+            "syscall",
+            inlateout("rax") nr as u64 => ret,
+            in("rdi") arg0,
+            in("rsi") arg1,
+            in("rdx") arg2,
+            in("r10") arg3,
             lateout("rcx") _,
             lateout("r11") _,
         );

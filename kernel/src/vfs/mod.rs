@@ -46,6 +46,7 @@ pub trait FileSystem {
     fn write(&mut self, path: &str, offset: usize, data: &[u8]) -> Result<usize, VfsError>;
     fn create_file(&mut self, path: &str) -> Result<(), VfsError>;
     fn create_dir(&mut self, path: &str) -> Result<(), VfsError>;
+    fn truncate(&mut self, path: &str) -> Result<(), VfsError>;
     fn remove(&mut self, path: &str) -> Result<(), VfsError>;
     fn list_dir(&self, path: &str) -> Result<Vec<String>, VfsError>;
 }
@@ -60,7 +61,14 @@ impl CharDevice for SerialConsole {
     fn write_bytes(&self, data: &[u8]) -> Result<usize, VfsError> {
         for chunk in data.utf8_chunks() {
             if !chunk.valid().is_empty() {
-                crate::serial_print!("{}", chunk.valid());
+                for (idx, part) in chunk.valid().split('\x0c').enumerate() {
+                    if idx > 0 {
+                        crate::serial_print!("\x1b[2J\x1b[H");
+                    }
+                    if !part.is_empty() {
+                        crate::serial_print!("{part}");
+                    }
+                }
             }
             if !chunk.invalid().is_empty() {
                 crate::serial_print!("\u{FFFD}");

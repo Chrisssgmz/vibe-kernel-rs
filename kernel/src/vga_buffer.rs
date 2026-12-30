@@ -61,6 +61,10 @@ impl Writer {
     pub fn write_byte(&mut self, byte: u8) {
         match byte {
             b'\n' => self.new_line(),
+            b'\x08' => {
+                self.column_position = self.column_position.saturating_sub(1);
+            }
+            b'\x0c' => self.clear_screen(),
             byte => {
                 if self.column_position >= BUFFER_WIDTH {
                     self.new_line();
@@ -82,12 +86,19 @@ impl Writer {
     pub fn write_string(&mut self, s: &str) {
         for byte in s.bytes() {
             match byte {
-                // Printable ASCII byte or newline
-                0x20..=0x7e | b'\n' => self.write_byte(byte),
+                // Printable ASCII byte or supported TTY control character
+                0x20..=0x7e | b'\n' | b'\x08' | b'\x0c' => self.write_byte(byte),
                 // Not part of printable ASCII range
                 _ => self.write_byte(0xfe),
             }
         }
+    }
+
+    pub fn clear_screen(&mut self) {
+        for row in 0..BUFFER_HEIGHT {
+            self.clear_row(row);
+        }
+        self.column_position = 0;
     }
 
     fn new_line(&mut self) {
