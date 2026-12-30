@@ -4,6 +4,19 @@ Historial cronológico de hitos aprobados del proyecto `rust-kernel`.
 
 ---
 
+## [Etapa 3 — Fase U5 (Final)] — Persistencia en Disco (`DiskFs`) e Imágenes Arrancables (`.img` / `.qcow2` / `.vdi`) — 2026-12-30
+
+### Añadido
+- **ATA PIO Primary Slave `[RW]` (`kernel/src/storage/ata_pio.rs`):** soporte de unidad esclava (`0xB0`/`0xF0`) mediante `probe_primary_slave(read_only: bool)`, preservando Primary Master estrictamente `[RO]`.
+- **Sistema de archivos persistente `DiskFs` (`kernel/src/vfs/diskfs.rs`, 0 `unsafe`):** formato en disco `RUSTFS01` (superblock en sector 0, 64 archivos × `8 KiB`, `mount_or_format` con *auto-format* en discos nuevos y durabilidad inmediata vía `CMD_CACHE_FLUSH`).
+- **Punto de montaje transparente `/disk` (`kernel/src/vfs/mod.rs`, `kernel/src/process.rs`, `kernel/src/main.rs`):** enrutamiento unificado `vfs::{stat, read, write, create_file, create_dir, truncate, remove, list_dir}` hacia `DISK_FS` (`/disk/...`) y `ROOT_FS` (`RamFs`), permitiendo usar `ls /disk`, `write /disk/...`, `cat /disk/...` y `rm /disk/...` desde `/bin/sh` sin alterar ABI v4.
+- **Imágenes distribuibles y CI (`scripts/mkdist.sh`, `Makefile`, `.github/workflows/ci.yml`):**
+  - `make disk` (`target/disk.img` 1 MiB persistente), `make dist` (`target/dist/vibe-kernel-rs.{img,qcow2,vdi}` para USB, QEMU/KVM y VirtualBox), `make run` y `make run-qcow2`.
+  - Corregida en CI la caché de `bootimage` + `cargo-bootimage` (`v2-...`) y añadido paso `make dist`.
+- **Pruebas (`kernel/tests/persistent_fs.rs`):** 15.ª suite en QEMU validando formateo, CRUD multisector, límites, persistencia tras remontaje simulado y arranque en vivo desde `vibe-kernel-rs.qcow2` con `/disk` montado (**15/15 suites en QEMU**, `-D warnings`).
+
+---
+
 ## [Etapa 3 — Fase U4] — Planificación Preemptiva en Ring 3, Pipes (IPC), Pipelines y PowerOff (ABI v4) — 2026-12-30
 
 ### Añadido

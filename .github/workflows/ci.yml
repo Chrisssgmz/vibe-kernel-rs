@@ -11,17 +11,17 @@ env:
 
 jobs:
   build-and-test:
-    name: Build, Clippy & QEMU Suites (x86_64)
+    name: Build, Clippy, Dist & QEMU Suites (x86_64)
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install QEMU x86_64
+      - name: Install QEMU x86_64 and qemu-utils
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils
 
       - name: Verify Rust nightly toolchain
         run: |
@@ -29,21 +29,22 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Cache Cargo registry and bootimage binary
+      - name: Cache Cargo registry and bootimage binaries
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/bin/bootimage
+            ~/.cargo/bin/cargo-bootimage
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
+          key: v2-${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            v2-${{ runner.os }}-cargo-
 
       - name: Install bootimage
         run: |
-          if ! command -v bootimage >/dev/null 2>&1; then
+          if ! command -v bootimage >/dev/null 2>&1 || ! command -v cargo-bootimage >/dev/null 2>&1; then
             cargo install bootimage --locked
           fi
 
@@ -63,8 +64,8 @@ jobs:
           cargo clippy -p abi -- -D warnings
           cargo clippy --tests -- -D warnings
 
-      - name: Build bootimage (.bin)
-        run: cargo bootimage --manifest-path kernel/Cargo.toml
+      - name: Build bootimage and distributable images (.img, .qcow2, .vdi)
+        run: make dist
 
-      - name: Run QEMU test suites (14/14)
+      - name: Run QEMU test suites (15/15)
         run: cargo test

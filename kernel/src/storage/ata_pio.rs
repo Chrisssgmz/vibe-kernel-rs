@@ -31,6 +31,7 @@ const MODEL_BYTES: usize = 40;
 pub struct AtaPioDrive {
     io_base: u16,
     ctrl_port: u16,
+    is_slave: bool,
     read_only: bool,
     sector_count: u64,
     model: [u8; MODEL_BYTES],
@@ -42,9 +43,20 @@ impl AtaPioDrive {
     /// ATA `IDENTIFY` (`0xEC`). Pass `read_only = true` to protect the boot
     /// image from accidental writes.
     pub fn probe_primary_master(read_only: bool) -> Result<Self, BlockError> {
+        Self::probe_primary(false, read_only)
+    }
+
+    /// Probes the x86 Primary Slave ATA PIO drive (`0x1F0` / `0x3F6`, drive
+    /// select `0xB0`/`0xF0`) via ATA `IDENTIFY` (`0xEC`) for persistent storage.
+    pub fn probe_primary_slave(read_only: bool) -> Result<Self, BlockError> {
+        Self::probe_primary(true, read_only)
+    }
+
+    fn probe_primary(is_slave: bool, read_only: bool) -> Result<Self, BlockError> {
         let mut drive = Self {
             io_base: PRIMARY_IO_BASE,
             ctrl_port: PRIMARY_CTRL_PORT,
+            is_slave,
             read_only,
             sector_count: 0,
             model: [b' '; MODEL_BYTES],
@@ -167,7 +179,8 @@ impl AtaPioDrive {
     }
 
     fn identify(&self) -> Result<[u16; 256], BlockError> {
-        self.write_u8(REG_DRIVE_HEAD, 0xA0);
+        let drive_sel = if self.is_slave { 0xB0 } else { 0xA0 };
+        self.write_u8(REG_DRIVE_HEAD, drive_sel);
         self.io_delay_400ns();
 
         self.write_u8(REG_SECTOR_COUNT, 0);
@@ -198,8 +211,9 @@ impl AtaPioDrive {
 
     fn select_lba28(&self, lba: u64, sector_count: u8) -> Result<(), BlockError> {
         self.wait_not_busy()?;
+        let drive_base = if self.is_slave { 0xF0 } else { 0xE0 };
         let head_bits = ((lba >> 24) & 0x0F) as u8;
-        self.write_u8(REG_DRIVE_HEAD, 0xE0 | head_bits);
+        self.write_u8(REG_DRIVE_HEAD, drive_base | head_bits);
         self.io_delay_400ns();
         self.write_u8(REG_SECTOR_COUNT, sector_count);
         self.write_u8(REG_LBA_LOW, (lba & 0xFF) as u8);
