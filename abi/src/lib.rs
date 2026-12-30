@@ -1,7 +1,7 @@
 #![no_std]
 
 /// Current version of the Ring 0 <-> Ring 3 syscall ABI contract.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 /// Lowest valid virtual address for user-space buffers and mappings (4 MiB).
 pub const USER_SPACE_START: usize = 0x0000_0000_0040_0000;
@@ -9,11 +9,20 @@ pub const USER_SPACE_START: usize = 0x0000_0000_0040_0000;
 /// Exclusive upper bound of the canonical lower-half user address space.
 pub const USER_SPACE_END: usize = 0x0000_7FFF_FFFF_F000;
 
+/// Standard input file descriptor.
+pub const FD_STDIN: u64 = 0;
+
 /// Standard output file descriptor.
 pub const FD_STDOUT: u64 = 1;
 
 /// Standard error file descriptor.
 pub const FD_STDERR: u64 = 2;
+
+/// Open flags for `SyscallNumber::Open`.
+pub const O_RDONLY: u64 = 0;
+pub const O_WRONLY: u64 = 1;
+pub const O_RDWR: u64 = 2;
+pub const O_CREATE: u64 = 4;
 
 /// Stable syscall numbers shared between Ring 0 (`kernel`) and Ring 3 (`userland`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +32,13 @@ pub enum SyscallNumber {
     Write = 1,
     ClockTicks = 2,
     GetAbiVersion = 3,
+    Read = 4,
+    Open = 5,
+    Close = 6,
+    GetPid = 7,
+    Brk = 8,
+    Spawn = 9,
+    WaitPid = 10,
 }
 
 impl SyscallNumber {
@@ -32,6 +48,13 @@ impl SyscallNumber {
             1 => Some(Self::Write),
             2 => Some(Self::ClockTicks),
             3 => Some(Self::GetAbiVersion),
+            4 => Some(Self::Read),
+            5 => Some(Self::Open),
+            6 => Some(Self::Close),
+            7 => Some(Self::GetPid),
+            8 => Some(Self::Brk),
+            9 => Some(Self::Spawn),
+            10 => Some(Self::WaitPid),
             _ => None,
         }
     }
@@ -46,6 +69,12 @@ pub enum Errno {
     BadAddress = 3,
     BadFileDescriptor = 4,
     PermissionDenied = 5,
+    NotFound = 6,
+    AlreadyExists = 7,
+    OutOfMemory = 8,
+    TooManyOpenFiles = 9,
+    WouldBlock = 10,
+    ExecFormatError = 11,
 }
 
 impl Errno {
@@ -60,6 +89,12 @@ impl Errno {
             3 => Some(Self::BadAddress),
             4 => Some(Self::BadFileDescriptor),
             5 => Some(Self::PermissionDenied),
+            6 => Some(Self::NotFound),
+            7 => Some(Self::AlreadyExists),
+            8 => Some(Self::OutOfMemory),
+            9 => Some(Self::TooManyOpenFiles),
+            10 => Some(Self::WouldBlock),
+            11 => Some(Self::ExecFormatError),
             _ => None,
         }
     }

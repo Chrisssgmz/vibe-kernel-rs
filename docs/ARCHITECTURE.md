@@ -9,26 +9,34 @@ Documento de referencia viva del diseño del kernel `x86_64` bare-metal, sus inv
 El proyecto separa estrictamente dos capas:
 
 - **Etapa 1 — Kernel (`kernel/`, Ring 0, completada):** código `#![no_std]` / `#![no_main]` desacoplado de cualquier shell o aplicación de usuario.
-- **Etapa 2 — Userland (`userland/`, workspace Cargo independiente excluido del workspace raíz, Ring 3, en progreso — U1 completada):** programas sin privilegios que dependen únicamente de `abi/` y **nunca** acceden a puertos I/O, MMIO, registros de control ni direcciones físicas.
+- **Etapa 2 — Userland (`userland/`, workspace Cargo independiente excluido del workspace raíz, Ring 3, en progreso — U1 y U2 completadas):** programas sin privilegios ejecutados en espacios `CR3` independientes que dependen únicamente de `abi/` y **nunca** acceden a puertos I/O, MMIO, registros de control ni direcciones físicas.
 
-### Contrato de Syscalls (`abi/`, v1)
+### Contrato de Syscalls (`abi/`, v2)
 [`abi/`](../abi/src/lib.rs) es un crate `#![no_std]` sin dependencias externas y con **0 `unsafe`**. Define la única interfaz compartida entre Ring 0 y Ring 3:
 
 - **Espacio de usuario:** `[USER_SPACE_START = 0x40_0000, USER_SPACE_END = 0x0000_7FFF_FFFF_F000)`.
+- **Descriptores y banderas:** `FD_STDIN = 0`, `FD_STDOUT = 1`, `FD_STDERR = 2`; `O_RDONLY = 0`, `O_WRONLY = 1`, `O_RDWR = 2`, `O_CREATE = 4`.
 - **Convención `x86_64` (`syscall` / `sysretq`):**
   - `RAX`: número de syscall (entrada) / valor de retorno o `-Errno` (salida).
-  - `RDI`, `RSI`, `RDX`, `R10`, `R8`, `R9`: hasta 6 argumentos.
+  - `RDI`, `RSI`, `RDX`, `R10`, `R8`, `R9`: hasta 6 argumentos (preservados por `syscall_entry` según ABI System V).
   - `RCX`, `R11`: reservados por hardware (`RIP` y `RFLAGS` de retorno).
-- **Syscalls ABI v1 activas:**
+- **Syscalls ABI v2 activas:**
 
 | Número | Nombre | Argumentos | Retorno |
 | :--- | :--- | :--- | :--- |
 | `0` | `Exit` | `arg0 = exit_code` | Sale del contexto Ring 3 devolviendo `exit_code` a Ring 0 |
-| `1` | `Write` | `fd` (`1`/`2`), `ptr`, `len` (≤ `4096`) | Bytes escritos en VGA + COM1 o `-Errno` |
+| `1` | `Write` | `fd`, `ptr`, `len` (≤ `4096`) | Bytes escritos (VGA+COM1 o archivo VFS) o `-Errno` |
 | `2` | `ClockTicks` | — | Ticks monotónicos del PIT (`100 Hz`) |
-| `3` | `GetAbiVersion` | — | `ABI_VERSION` (`1`) |
+| `3` | `GetAbiVersion` | — | `ABI_VERSION` (`2`) |
+| `4` | `Read` | `fd`, `ptr`, `len` (≤ `4096`) | Bytes leídos (`FD_STDIN` no bloqueante o archivo VFS) o `-Errno` |
+| `5` | `Open` | `path_ptr`, `path_len` (≤ `256`), `flags` | Nuevo descriptor `fd` (≥ `3`) o `-Errno` |
+| `6` | `Close` | `fd` (≥ `3`) | `0` o `-Errno` |
+| `7` | `GetPid` | — | `Pid` del proceso activo (`0` si no hay PCB) |
+| `8` | `Brk` | `new_brk` (`0` = consultar) | Límite actual del heap del proceso o `-Errno` |
+| `9` | `Spawn` | `path_ptr`, `path_len` (≤ `256`) | `Pid` del proceso hijo ejecutado en `CR3` aislado o `-Errno` |
+| `10` | `WaitPid` | `pid` | Código de salida del hijo cosechado o `-Errno` |
 
-- **Validación defensiva en Ring 0 (`syscall::validate_user_buffer`):** antes de leer cualquier puntero de usuario, el kernel valida `len <= 4096`, no-overflow, rango `[USER_SPACE_START, USER_SPACE_END]` y permisos `PRESENT | USER_ACCESSIBLE` en los **4 niveles** de paginación mediante `memory::is_user_readable`.
+- **Validación defensiva en Ring 0 (`syscall::validate_user_buffer` / `validate_user_buffer_mut`):** antes de leer o escribir cualquier puntero de usuario, el kernel valida `len <= 4096`, no-overflow, rango `[USER_SPACE_START, USER_SPACE_END]` y permisos en los **4 niveles** de paginación mediante `memory::is_user_readable` (`PRESENT | USER_ACCESSIBLE`) o `memory::is_user_writable` (`PRESENT | WRITABLE | USER_ACCESSIBLE`, bloqueando escrituras de `sys_read` sobre `.text`/`.rodata`).
 
 ---
 
@@ -38,14 +46,14 @@ El proyecto separa estrictamente dos capas:
 | :--- | :--- | :--- |
 | **Arranque y tests** | `lib.rs`, `main.rs`, `qemu.rs` | Secuencia `init()`, `kprintln!`, `hlt_loop()`, `custom_test_frameworks` y cierre QEMU (`isa-debug-exit`). |
 | **CPU e interrupciones** | `gdt.rs`, `interrupts.rs` | GDT (`STAR`), TSS (`IST[0]` + `RSP0`), IDT (`#BP`, `#UD`, `#DF`, `#GP`, `#PF`) y Dual PIC 8259 (`set_irq_mask`). |
-| **Memoria** | `memory.rs`, `allocator.rs`, `allocator/fixed_size_block.rs` | Paginación L4 (`OffsetPageTable`), `BootInfoFrameAllocator` O(1), `init_kernel_memory`, `phys_to_virt`, `map_user_page_with_flags` (W^X / NX), `is_user_readable` y heap `100 KiB`. |
+| **Memoria** | `memory.rs`, `allocator.rs`, `allocator/fixed_size_block.rs` | Paginación L4 (`OffsetPageTable`), `GlobalFrameAllocator` O(1), `KERNEL_L4_FRAME`, `create_user_address_space` (`PML4[1]` privado), `mapper_for_l4`, `switch_address_space`, `is_user_readable`/`is_user_writable`, W^X/NX y heap `256 KiB`. |
 | **Multitarea** | `task/mod.rs`, `task/executor.rs` | `TaskId`, `Task`, `yield_now()` y `Executor` cooperativo (`alloc::task::Wake`, `ArrayQueue`, `enable_and_hlt`). |
-| **Hardware y VFS** | `vga_buffer.rs`, `serial.rs`, `timer.rs`, `keyboard.rs`, `storage/`, `vfs/` | VGA texto (`0xb8000`), UART COM1 (`0x3F8`), PIT `100 Hz` + `sleep_ticks`, PS/2 (`ScancodeStream`), ATA PIO LBA28 (`[RO]`), `RamDisk`, `CharDevice` y `RamFs`. |
-| **Ring 3, ELF y Syscalls** | `elf.rs`, `syscall.rs`, `usermode.rs` | Cargador ELF64 estático (`ET_EXEC`, W^X vía alias físico, pila 16 KiB + guarda), MSRs `EFER`/`STAR`/`LSTAR`/`SFMASK`, `syscall_entry`, despacho ABI v1 y transición `iretq` / `Exit`. |
-| **Userland (`userland/`)** | `libos/`, `init/` | Workspace independiente (`x86_64-userland.json`, `linker.ld`); wrappers seguros de `syscall`, `print!`/`println!`, `entry!`, `#[panic_handler]` y primer binario ELF64 `/bin/init` (0 `unsafe`). |
+| **Hardware y VFS** | `vga_buffer.rs`, `serial.rs`, `timer.rs`, `keyboard.rs`, `storage/`, `vfs/` | VGA texto (`0xb8000`), UART COM1 (`0x3F8`), PIT `100 Hz` + `sleep_ticks`, PS/2 (`ScancodeStream` + `STDIN_QUEUE`), ATA PIO LBA28 (`[RO]`), `RamDisk`, `CharDevice` y `ROOT_FS` (`RamFs` global). |
+| **Procesos, ELF y Syscalls** | `process.rs`, `elf.rs`, `syscall.rs`, `usermode.rs` | PCB (`Pid`, `l4_frame`, `fd_table`, `brk_*`), `spawn_from_vfs`/`wait_pid`, cargador ELF64 W^X, pool `SYSCALL_STACKS[4]`, pila `KERNEL_RETURN_STACK[4]`, MSRs `EFER`/`STAR`/`LSTAR`/`SFMASK` y despacho ABI v2. |
+| **Userland (`userland/`)** | `libos/`, `init/`, `hello/` | Workspace independiente (`x86_64-userland.json`, `linker.ld`); wrappers seguros ABI v2 + `BrkBuffer`, macros `print!`/`println!`, `entry!` y binarios ELF64 `/bin/init` y `/bin/hello` (0 `unsafe`). |
 
 **Secuencia de arranque (`main.rs` → `lib::init`):**
-1. `gdt::init()` → 2. `interrupts::init_idt()` → 3. `timer::init()` → 4. `interrupts::init_pics()` → 5. `syscall::init()` → 6. `interrupts::enable()` → 7. `memory::init_kernel_memory(boot_info)` → 8. Sondeo ATA PIO `[RO]` → 9. Carga de `/bin/init` desde `RamFs` (`elf::load_elf`) y ejecución en Ring 3 (`enter_user_mode`) → 10. `Executor::run()`.
+1. `gdt::init()` → 2. `interrupts::init_idt()` → 3. `timer::init()` → 4. `interrupts::init_pics()` → 5. `syscall::init()` → 6. `interrupts::enable()` → 7. `memory::init_kernel_memory(boot_info)` → 8. Sondeo ATA PIO `[RO]` → 9. Poblado de `ROOT_FS` (`/bin/init`, `/bin/hello`, `/etc/motd`, `/tmp`) y ejecución aislada `process::spawn_from_vfs("/bin/init")` + `wait_pid` → 10. `Executor::run()`.
 
 ---
 
@@ -56,9 +64,9 @@ El proyecto separa estrictamente dos capas:
 | :--- | :--- | :--- | :--- |
 | VGA texto (MMIO) | `0xb8000` (`4000 B`, 80×25) | Salida de texto temprana (`Volatile<ScreenChar>`) | `vga_buffer.rs` |
 | Mapa físico completo | `boot_info.physical_memory_offset` | Acceso a tablas de páginas vía `OffsetPageTable` | `memory.rs` |
-| Heap virtual del kernel | `0x_4444_4444_0000` (`100 KiB`, 25 págs) | Memoria dinámica Ring 0 (`PRESENT \| WRITABLE`) | `allocator.rs` |
-| Región virtual Ring 3 | `0x0000_0080_0000_0000` (ELF `.text` RX / `.rodata` R / `.data` RW) y pila `0x80_001FC000..0x80_00200000` (16 KiB + guarda) | Segmentos ELF64 W^X mapeados `USER_ACCESSIBLE` en 4 niveles | `elf.rs` / `usermode.rs` |
-| Pilas Ring 0 (`.bss`) | `3 × 20 KiB` (align 16) | `DOUBLE_FAULT_STACK` (`IST[0]`), `PRIVILEGE_STACK` (`RSP0`), `SYSCALL_STACK` | `gdt.rs` / `syscall.rs` |
+| Heap virtual del kernel | `0x_4444_4444_0000` (`256 KiB`, 64 págs) | Memoria dinámica Ring 0 (`PRESENT \| WRITABLE`) | `allocator.rs` |
+| Espacio privado Ring 3 (`PML4[1]`, por proceso) | ELF en `0x80_0000_0000` (W^X), pila `0x80_001FC000..0x80_00200000` (16 KiB + guarda), heap `sys_brk` `0x80_0040_0000..0x80_0050_0000` (1 MiB, NX) | Aislamiento completo por `CR3` (512 GiB privados por proceso) | `memory.rs` / `elf.rs` / `process.rs` |
+| Pilas Ring 0 (`.bss`) | `2 × 20 KiB` + `4 × 16 KiB` (align 16) | `DOUBLE_FAULT_STACK` (`IST[0]`), `PRIVILEGE_STACK` (`RSP0`), pool `SYSCALL_STACKS[4]` | `gdt.rs` / `syscall.rs` |
 
 ### GDT (Orden Estricto para `STAR` MSR) e IDT
 - **Selectores GDT:** `0x08` (`kernel_code`), `0x10` (`kernel_data`), `0x1B` (`user_data`, RPL 3), `0x23` (`user_code`, RPL 3), `0x28` (`TSS`, 16 bytes).
@@ -78,28 +86,29 @@ El proyecto separa estrictamente dos capas:
 
 ## 4. Modelo de Concurrencia e Invariantes Anti-Deadlock
 
-- **Secciones críticas protegidas:** todo acceso fuera de handlers a `WRITER`, `SERIAL1`, `PICS`, `KEYBOARD`, `WAITERS` y `ALLOCATOR` (`GlobalAlloc::alloc` / `dealloc`) se ejecuta dentro de `interrupts::without_interrupts`.
-- **IRQ 1 desacoplada:** `keyboard::on_interrupt()` únicamente lee `0x60`, empuja el byte a `ArrayQueue<u8>` y despierta `AtomicWaker` (nunca adquiere locks de VGA/UART/teclado en interrupción).
+- **Secciones críticas protegidas:** todo acceso fuera de handlers a `WRITER`, `SERIAL1`, `PICS`, `KEYBOARD`, `WAITERS`, `ALLOCATOR`, `GLOBAL_FRAME_ALLOCATOR`, `PROCESS_TABLE` y `ROOT_FS` se ejecuta dentro de `interrupts::without_interrupts`.
+- **IRQ 1 desacoplada y `FD_STDIN`:** `keyboard::on_interrupt()` únicamente lee `0x60`, empuja el byte a `ArrayQueue<u8>` y despierta `AtomicWaker` (nunca adquiere locks en interrupción). `print_keypresses()` alimenta la cola *lock-free* `STDIN_QUEUE` consumida por `sys_read(FD_STDIN)`.
 - **IRQ 0 sin bloqueo ni heap:** `timer::on_tick()` usa *fast-path* atómico (`NEXT_WAKE_TICK`), `WAITERS.try_lock()` y un buffer en pila `[Option<Waker>; 16]`, invocando `.wake()` solo tras liberar el lock. `SleepTicks::poll` deduplica registros mediante `waker.will_wake`.
 - **Suspensión atómica:** `Executor::sleep_if_idle()` deshabilita IRQs, comprueba `task_queue.is_empty()` y ejecuta `interrupts::enable_and_hlt()` evitando perder despertares.
-- **Syscalls:** `SFMASK` enmascara `IF | DF` al entrar en `syscall_entry`, asegurando cambio atómico a `SYSCALL_STACK` con alineación de 16 bytes antes de `call syscall_dispatch`.
+- **Syscalls y `sys_spawn` anidado:** `SFMASK` enmascara `IF | DF` al entrar en `syscall_entry`. Cada nivel de anidación (`depth < 4`) utiliza su propia pila en `SYSCALL_STACKS[depth]` y su slot en `KERNEL_RETURN_STACK[depth]`. `syscall_entry` preserva `rdi/rsi/rdx/r8/r9/r10` y ejecuta `cli` antes de restaurar el `rsp` de usuario y `sysretq` (dado que `exit_user_mode_asm` reactiva `IF` al finalizar un hijo).
 
 ---
 
 ## 5. Matriz de Fronteras `unsafe`
 
-Crates y subsistemas **100 % seguros (0 `unsafe`):** `abi/`, `userland/init/`, `kernel/src/task/`, `kernel/src/storage/{mod,ramdisk}.rs` y `kernel/src/vfs/`.
+Crates y subsistemas **100 % seguros (0 `unsafe`):** `abi/`, `userland/init/`, `userland/hello/`, `kernel/src/task/`, `kernel/src/storage/{mod,ramdisk}.rs` y `kernel/src/vfs/`.
 
 | Módulo | Operación `unsafe` | Invariante garantizada (`// SAFETY:`) |
 | :--- | :--- | :--- |
+| `process.rs` | `create_user_address_space`, `mapper_for_l4`, `switch_address_space`, `enter_user_mode`, `write_bytes` (`brk`) | L4 exclusiva por proceso con mapeos Ring 0 clonados; restauración incondicional de `CR3`/`RSP`/`PID` del padre; puesta a cero de marcos `brk` antes de exponerlos a Ring 3. |
 | `elf.rs` | `map_user_page_with_flags`, `write_bytes`, `copy_nonoverlapping` | Validación en 2 pasadas dentro de `[USER_SPACE_START, USER_SPACE_END)` sin solapamiento; escritura vía alias físico exclusivo; puesta a cero previa de cada marco. |
-| `userland/libos/` | `asm!("syscall")` y `#[unsafe(no_mangle)]` en `entry!` | Convención ABI v1 (`RAX`, `RDI..R9`, `RCX`/`R11` clobbered); símbolo único `_start` declarado en `linker.ld`. |
+| `userland/libos/` | `asm!("syscall")`, `BrkBuffer` (`from_raw_parts`/`_mut`) y `#[unsafe(no_mangle)]` en `entry!` | Convención ABI v2 (`RAX`, `RDI..R9`, `RCX`/`R11` clobbered); slices `brk` respaldados por páginas no nulas exclusivas; símbolo único `_start` declarado en `linker.ld`. |
 | `gdt.rs` | `&raw const` de pilas, `CS`/`SS::set_reg`, `load_tss` | `GDT`/`TSS` `'static`, pilas alineadas a 16 B, sin referencias a `static mut`. |
 | `interrupts.rs` | `ChainedPics::new`, `set_stack_index`, IMR y EOI | Offsets 32/40 sin solapamiento, IST[0] exclusivo para `#DF`, IMR bajo `without_interrupts`. |
-| `memory.rs` | `CR3` → `OffsetPageTable`, `map_user_page`, `is_user_readable`, `FrameAllocator` | Invocación única de `init`, marcos `Usable` entregados una sola vez en O(1), lectura *read-only* de tablas. |
+| `memory.rs` | `CR3` → `OffsetPageTable`, `create_user_address_space`, `mapper_for_l4`, `switch_address_space`, `map_user_page_with_flags`, `check_user_mapping`, `GlobalFrameAllocator` | Invocación única de `init`, marcos `Usable` monotónicos bajo `without_interrupts`, lectura *read-only* de tablas en los 4 niveles. |
 | `allocator/` | `map_to`, `Heap::init`, `GlobalAlloc` (`ListNode` / *fallback*) | Páginas mapeadas y *flushed* antes de `init`; invariantes `ListNode` verificadas en tiempo de compilación (`const`); `without_interrupts`. |
-| `syscall.rs` | `Efer::update`, `naked_asm!` (`syscall_entry`), `slice::from_raw_parts` | `SFMASK` asegura `IF=0`; pila alineada a 16 B; `from_raw_parts` solo tras `validate_user_buffer`. |
-| `usermode.rs` | `naked_asm!` (`iretq` / restauración Ring 0) | Valida rango y alineación de `entry`/`user_rsp`; limpia todos los GPR antes de `iretq`. |
+| `syscall.rs` | `Efer::update`, `naked_asm!` (`syscall_entry`), `slice::from_raw_parts`/`_mut` | `SFMASK` asegura `IF=0`; `cli` antes de `sysretq`; pila alineada a 16 B; `from_raw_parts`/`_mut` solo tras `validate_user_buffer`/`_mut`. |
+| `usermode.rs` | `naked_asm!` (`iretq` / restauración Ring 0 por slot) | Valida rango y alineación de `entry`/`user_rsp`; slots exclusivos `KERNEL_RETURN_STACK[depth]`; limpia todos los GPR antes de `iretq`. |
 | `vga_buffer.rs` / `serial.rs` / `qemu.rs` | `0xb8000`, `SerialPort::new(0x3F8)`, `Port::new(0xf4)` | Instancias únicas en `Lazy<Mutex<_>>` (`Volatile` en VGA); puerto `isa-debug-exit` cerrado tras enum. |
 | `timer.rs` / `keyboard.rs` / `storage/ata_pio.rs` | Puertos `0x40/0x43`, `0x60`, `0x1F0..=0x1F7`/`0x3F6` | Secuencias atómicas en `without_interrupts`; `POLL_TIMEOUT` acotado y `read_only` protector en ATA PIO. |
 | `main.rs`, `lib.rs`, `tests/*.rs` | `#[unsafe(no_mangle)]` en `_start`, `init_kernel_memory` | Símbolo de entrada único por binario (ABI C, divergente) requerido por `bootloader 0.9`. |
@@ -121,5 +130,5 @@ Crates y subsistemas **100 % seguros (0 `unsafe`):** `abi/`, `userland/init/`, `
 ## 7. Hoja de Ruta — Etapa 2 (Userland, Ring 3)
 
 - **U1 — Runtime `libos`, primer binario ELF `/bin/init` y cargador ELF64:** ✅ **Completada** (**11/11 suites en QEMU**, ejecución real de `/bin/init` en Ring 3 al arrancar).
-- **U2 — Syscalls de E/S y procesos:** lectura de teclado desde Ring 3 (`Read` sobre `FD_STDIN`), syscalls de VFS (`Open`/`Read`/`Write`/`Close`) y aislamiento por proceso (`CR3` dedicado).
-- **U3 — Consola/TTY y Shell en Ring 3:** terminal interactivo (con soporte de Backspace/líneas) y utilidades de usuario ejecutándose 100 % en Ring 3.
+- **U2 — Procesos aislados (`CR3` + PCB) y Syscalls Completas (ABI v2):** ✅ **Completada** (**12/12 suites en QEMU**, aislamiento real `CR3` verificado entre `/bin/init` y `/bin/hello` compartiendo `0x80_0040_0000`, `open`/`read`/`write`/`close`/`getpid`/`brk`/`spawn`/`waitpid` y `FD_STDIN`).
+- **U3 — Consola/TTY y Shell en Ring 3:** terminal interactivo (con soporte de Backspace/edición de línea y `FD_STDIN` bloqueante/interactivo) y utilidades de usuario ejecutándose 100 % en Ring 3.

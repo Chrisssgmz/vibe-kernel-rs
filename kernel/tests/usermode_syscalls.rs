@@ -11,7 +11,7 @@ use bootloader::BootInfo;
 use core::arch::global_asm;
 use core::panic::PanicInfo;
 use rust_kernel::allocator::HEAP_START;
-use rust_kernel::memory::{self, BootInfoFrameAllocator};
+use rust_kernel::memory::{self, GlobalFrameAllocator};
 use rust_kernel::syscall::{MAX_WRITE_LEN, validate_user_buffer};
 use rust_kernel::usermode::{self, USER_REGION_BASE};
 use rust_kernel::{hlt_loop, test_panic_handler};
@@ -22,7 +22,7 @@ use x86_64::structures::paging::{OffsetPageTable, Page, Size4KiB};
 
 struct MemState {
     mapper: OffsetPageTable<'static>,
-    frame_allocator: BootInfoFrameAllocator,
+    frame_allocator: GlobalFrameAllocator,
 }
 
 static MEM: Mutex<Option<MemState>> = Mutex::new(None);
@@ -37,10 +37,10 @@ global_asm!(
     "and ax, 3",
     "cmp ax, 3",
     "jne 101f",
-    // 2. Syscall GetAbiVersion (nr = 3) -> expect ABI_VERSION (1)
+    // 2. Syscall GetAbiVersion (nr = 3) -> expect ABI_VERSION (2)
     "mov rax, 3",
     "syscall",
-    "cmp rax, 1",
+    "cmp rax, 2",
     "jne 102f",
     // 3. Syscall ClockTicks (nr = 2) -> expect non-negative value
     "mov rax, 2",
@@ -150,7 +150,7 @@ fn panic(info: &PanicInfo) -> ! {
 
 #[test_case]
 fn test_validate_user_buffer_defensive() {
-    assert_eq!(ABI_VERSION, 1);
+    assert_eq!(ABI_VERSION, 2);
     assert_eq!(
         decode_syscall_ret(Errno::BadAddress.to_syscall_ret()),
         Err(Errno::BadAddress)

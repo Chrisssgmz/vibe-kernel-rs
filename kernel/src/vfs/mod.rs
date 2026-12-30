@@ -1,7 +1,22 @@
 use alloc::string::String;
 use alloc::vec::Vec;
+use spin::{Lazy, Mutex};
+use x86_64::instructions::interrupts;
+
+use self::ramfs::RamFs;
 
 pub mod ramfs;
+
+static ROOT_FS: Lazy<Mutex<RamFs>> = Lazy::new(|| Mutex::new(RamFs::new()));
+
+/// Runs `f` with exclusive access to the kernel's global root [`RamFs`] under
+/// `without_interrupts`.
+pub fn with_root_fs<R>(f: impl FnOnce(&mut RamFs) -> R) -> R {
+    interrupts::without_interrupts(|| {
+        let mut fs = ROOT_FS.lock();
+        f(&mut fs)
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VfsError {
