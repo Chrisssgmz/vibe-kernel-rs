@@ -37,10 +37,10 @@ global_asm!(
     "and ax, 3",
     "cmp ax, 3",
     "jne 101f",
-    // 2. Syscall GetAbiVersion (nr = 3) -> expect ABI_VERSION (3)
+    // 2. Syscall GetAbiVersion (nr = 3) -> expect ABI_VERSION (4)
     "mov rax, 3",
     "syscall",
-    "cmp rax, 3",
+    "cmp rax, 4",
     "jne 102f",
     // 3. Syscall ClockTicks (nr = 2) -> expect non-negative value
     "mov rax, 2",
@@ -150,7 +150,7 @@ fn panic(info: &PanicInfo) -> ! {
 
 #[test_case]
 fn test_validate_user_buffer_defensive() {
-    assert_eq!(ABI_VERSION, 3);
+    assert_eq!(ABI_VERSION, 4);
     assert_eq!(
         decode_syscall_ret(Errno::BadAddress.to_syscall_ret()),
         Err(Errno::BadAddress)

@@ -17,6 +17,8 @@ static INIT_ELF: &[u8] = include_bytes!("../../userland/target/x86_64-userland/r
 static HELLO_ELF: &[u8] = include_bytes!("../../userland/target/x86_64-userland/release/hello");
 #[cfg(all(not(test), has_userland_sh))]
 static SH_ELF: &[u8] = include_bytes!("../../userland/target/x86_64-userland/release/sh");
+#[cfg(all(not(test), has_userland_upper))]
+static UPPER_ELF: &[u8] = include_bytes!("../../userland/target/x86_64-userland/release/upper");
 
 // SAFETY: `_start` is the unique freestanding entry point expected by
 // `bootloader 0.9` and the linker. Under the x86_64 System V C ABI, the
@@ -74,7 +76,7 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
                 fs.create_dir("/tmp").expect("create /tmp failed");
 
                 fs.create_file("/etc/motd").expect("create /etc/motd failed");
-                fs.write("/etc/motd", 0, b"Welcome to Rust OS (ABI v3)\n")
+                fs.write("/etc/motd", 0, b"Welcome to Rust OS (ABI v4)\n")
                     .expect("write /etc/motd failed");
 
                 fs.create_file("/bin/init").expect("create /bin/init failed");
@@ -95,6 +97,14 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
                     fs.write("/bin/sh", 0, SH_ELF)
                         .expect("write /bin/sh failed");
                 }
+
+                #[cfg(has_userland_upper)]
+                {
+                    fs.create_file("/bin/upper")
+                        .expect("create /bin/upper failed");
+                    fs.write("/bin/upper", 0, UPPER_ELF)
+                        .expect("write /bin/upper failed");
+                }
             });
 
             kprintln!("Spawning /bin/init ({} bytes) in isolated CR3...", INIT_ELF.len());
@@ -108,6 +118,8 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
                 let sh_pid = process::spawn_from_vfs("/bin/sh").expect("failed to spawn /bin/sh");
                 let sh_code = process::wait_pid(sh_pid).expect("wait_pid(/bin/sh) failed");
                 kprintln!("/bin/sh (pid={}) exited with code {sh_code}", sh_pid.0);
+                kprintln!("System shutting down...");
+                rust_kernel::qemu::power_off();
             }
         }
 

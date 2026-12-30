@@ -4,6 +4,23 @@ Historial cronológico de hitos aprobados del proyecto `rust-kernel`.
 
 ---
 
+## [Etapa 3 — Fase U4] — Planificación Preemptiva en Ring 3, Pipes (IPC), Pipelines y PowerOff (ABI v4) — 2026-12-30
+
+### Añadido
+- **ABI v4 (`abi/src/lib.rs`, 0 dependencias, 0 `unsafe`):** `ABI_VERSION = 4`, `FD_INHERIT = u64::MAX`, `SyscallNumber::{SpawnAsync = 15, Pipe = 16, PowerOff = 17}` y `Errno::BrokenPipe = 12`.
+- **Planificador Preemptivo en Ring 3 (`kernel/src/{interrupts,usermode,process,syscall}.rs`):**
+  - `#[repr(C)] TrapFrame` (15 GPRs + frame `iretq`), `resume_trap_frame` y trampolín `timer_irq_entry` en IRQ 0 con preempción *round-robin* (quantum 20 ms) **exclusiva de Ring 3 (`CS & 3 == 3`)** y EOI garantizado antes de conmutar `CR3`.
+  - `RUN_QUEUE`, `spawn_async_from_vfs` con redirección de `FD_STDIN`/`FD_STDOUT`, `request_yield_current` y `exit_current` con liberación inmediata de FDs/pipes y conmutación directa al siguiente proceso `Ready`.
+- **Pipes anónimos IPC y Apagado ACPI (`kernel/src/pipe.rs`, `kernel/src/qemu.rs`, `kernel/src/main.rs`):**
+  - `kernel/src/pipe.rs` (0 `unsafe`): buffer circular de `4 KiB` con conteo `Clone`/`Drop` propagando `EOF` (`Ok(0)`) y `BrokenPipe`.
+  - `qemu::power_off()` (puertos ACPI `0x604`/`0xB004` + fallback `cli; hlt`) invocado al salir de `/bin/sh` (`exit`) o vía comando `poweroff`.
+- **Userland ABI v4 (`userland/libos/`, `userland/upper/`, `userland/sh/`):**
+  - Wrappers `pipe`, `spawn_async`, `poweroff` y `waitpid` con espera automática sobre `WouldBlock`.
+  - Nuevo filtro ELF64 `/bin/upper` (0 `unsafe`) y soporte de **pipelines `cmd1 | cmd2`** + `poweroff` en `/bin/sh` (0 `unsafe`).
+- **Pruebas (`kernel/tests/preemptive_pipes.rs`):** 14.ª suite en QEMU validando `pipe` (`EOF`/`BrokenPipe`) y ejecución preemptiva concurrente real de `/bin/hello | /bin/upper` en 3 `CR3` independientes (**14/14 suites en QEMU**, `-D warnings`).
+
+---
+
 ## [Etapa 2 — Fase U3] — Consola/TTY Interactivo y Shell `/bin/sh` en Ring 3 (ABI v3) — 2026-12-30
 
 ### Añadido

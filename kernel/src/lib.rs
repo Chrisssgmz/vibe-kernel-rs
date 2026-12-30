@@ -15,6 +15,7 @@ pub mod gdt;
 pub mod interrupts;
 pub mod keyboard;
 pub mod memory;
+pub mod pipe;
 pub mod process;
 pub mod qemu;
 pub mod serial;

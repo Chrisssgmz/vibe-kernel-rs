@@ -1,7 +1,7 @@
 #![no_std]
 
 /// Current version of the Ring 0 <-> Ring 3 syscall ABI contract.
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 
 /// Lowest valid virtual address for user-space buffers and mappings (4 MiB).
 pub const USER_SPACE_START: usize = 0x0000_0000_0040_0000;
@@ -17,6 +17,9 @@ pub const FD_STDOUT: u64 = 1;
 
 /// Standard error file descriptor.
 pub const FD_STDERR: u64 = 2;
+
+/// Sentinel passed to `SpawnAsync` to keep the child's default `FD_STDIN`/`FD_STDOUT`.
+pub const FD_INHERIT: u64 = u64::MAX;
 
 /// Open flags for `SyscallNumber::Open`.
 pub const O_RDONLY: u64 = 0;
@@ -44,6 +47,9 @@ pub enum SyscallNumber {
     Mkdir = 12,
     Unlink = 13,
     Yield = 14,
+    SpawnAsync = 15,
+    Pipe = 16,
+    PowerOff = 17,
 }
 
 impl SyscallNumber {
@@ -64,6 +70,9 @@ impl SyscallNumber {
             12 => Some(Self::Mkdir),
             13 => Some(Self::Unlink),
             14 => Some(Self::Yield),
+            15 => Some(Self::SpawnAsync),
+            16 => Some(Self::Pipe),
+            17 => Some(Self::PowerOff),
             _ => None,
         }
     }
@@ -84,6 +93,7 @@ pub enum Errno {
     TooManyOpenFiles = 9,
     WouldBlock = 10,
     ExecFormatError = 11,
+    BrokenPipe = 12,
 }
 
 impl Errno {
@@ -104,6 +114,7 @@ impl Errno {
             9 => Some(Self::TooManyOpenFiles),
             10 => Some(Self::WouldBlock),
             11 => Some(Self::ExecFormatError),
+            12 => Some(Self::BrokenPipe),
             _ => None,
         }
     }
