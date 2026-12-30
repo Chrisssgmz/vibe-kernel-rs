@@ -12,14 +12,12 @@ use bootloader::BootInfo;
 use core::panic::PanicInfo;
 use futures_util::stream::StreamExt;
 use pc_keyboard::DecodedKey;
-use rust_kernel::allocator;
 use rust_kernel::keyboard::{self, ScancodeStream};
-use rust_kernel::memory::{self, BootInfoFrameAllocator};
+use rust_kernel::memory;
 use rust_kernel::task::executor::Executor;
 use rust_kernel::task::{Task, yield_now};
 use rust_kernel::{hlt_loop, test_panic_handler, timer};
 use spin::Mutex;
-use x86_64::VirtAddr;
 
 // SAFETY: `_start` is the unique freestanding entry point for the
 // `multitasking` integration test binary expected by `bootloader 0.9`,
@@ -32,15 +30,8 @@ pub extern "C" fn _start(boot_info: &'static BootInfo) -> ! {
 fn kernel_main(boot_info: &'static BootInfo) -> ! {
     rust_kernel::init();
 
-    let phys_mem_offset = VirtAddr::new(boot_info.physical_memory_offset);
-    // SAFETY: `bootloader 0.9` (`map_physical_memory`) maps all physical
-    // memory at `phys_mem_offset` and `memory::init` is called once.
-    let mut mapper = unsafe { memory::init(phys_mem_offset) };
-    // SAFETY: `boot_info.memory_map` is provided by the bootloader and all
-    // `Usable` regions are free at startup.
-    let mut frame_allocator = unsafe { BootInfoFrameAllocator::init(&boot_info.memory_map) };
-
-    allocator::init_heap(&mut mapper, &mut frame_allocator).expect("heap initialization failed");
+    // SAFETY: `boot_info` is supplied once by `bootloader 0.9` (`map_physical_memory`).
+    let _ = unsafe { memory::init_kernel_memory(boot_info) };
 
     test_main();
     hlt_loop();

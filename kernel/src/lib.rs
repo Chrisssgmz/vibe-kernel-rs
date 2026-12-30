@@ -24,6 +24,15 @@ pub mod usermode;
 pub mod vfs;
 pub mod vga_buffer;
 
+/// Prints a line to both VGA text output and COM1 serial (`[kernel] ` prefix).
+#[macro_export]
+macro_rules! kprintln {
+    ($($arg:tt)*) => {{
+        $crate::println!($($arg)*);
+        $crate::serial_println!("[kernel] {}", format_args!($($arg)*));
+    }};
+}
+
 pub fn init() {
     gdt::init();
     interrupts::init_idt();

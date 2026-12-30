@@ -1,5 +1,6 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use bootloader::BootInfo;
 use bootloader::bootinfo::{MemoryMap, MemoryRegionType};
 use x86_64::registers::control::Cr3;
 use x86_64::structures::paging::mapper::MapToError;
@@ -9,6 +10,29 @@ use x86_64::structures::paging::{
 use x86_64::{PhysAddr, VirtAddr};
 
 static PHYSICAL_MEMORY_OFFSET: AtomicU64 = AtomicU64::new(0);
+
+/// Initializes 4-level paging, the physical frame allocator, and the kernel
+/// heap from the bootloader's [`BootInfo`].
+///
+/// # Safety
+/// Must be called at most once during kernel startup with the valid
+/// `boot_info` supplied by `bootloader 0.9` (`map_physical_memory`).
+pub unsafe fn init_kernel_memory(
+    boot_info: &'static BootInfo,
+) -> (OffsetPageTable<'static>, BootInfoFrameAllocator) {
+    let phys_mem_offset = VirtAddr::new(boot_info.physical_memory_offset);
+    // SAFETY: Caller guarantees `boot_info` maps all physical memory at
+    // `physical_memory_offset` and this function runs at most once.
+    let mut mapper = unsafe { init(phys_mem_offset) };
+    // SAFETY: Caller guarantees `boot_info.memory_map` is valid and usable
+    // frames are free at startup.
+    let mut frame_allocator = unsafe { BootInfoFrameAllocator::init(&boot_info.memory_map) };
+
+    crate::allocator::init_heap(&mut mapper, &mut frame_allocator)
+        .expect("heap initialization failed");
+
+    (mapper, frame_allocator)
+}
 
 /// Initialize a new `OffsetPageTable` backed by the active level-4 page table.
 ///
@@ -96,7 +120,9 @@ pub fn is_user_readable(start: VirtAddr, len: usize) -> bool {
     let required = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE;
 
     while current <= last_page {
-        let addr = VirtAddr::new(current);
+        let Ok(addr) = VirtAddr::try_new(current) else {
+            return false;
+        };
         let indices = [
             usize::from(addr.p4_index()),
             usize::from(addr.p3_index()),
@@ -136,11 +162,12 @@ pub fn is_user_readable(start: VirtAddr, len: usize) -> bool {
     true
 }
 
-/// A `FrameAllocator` that returns usable 4 KiB frames from the bootloader's
-/// E820 memory map.
+/// An O(1) `FrameAllocator` that hands out usable 4 KiB frames monotonically
+/// from the bootloader's E820 memory map.
 pub struct BootInfoFrameAllocator {
     memory_map: &'static MemoryMap,
-    next: usize,
+    region_idx: usize,
+    next_addr: u64,
 }
 
 impl BootInfoFrameAllocator {
@@ -152,26 +179,39 @@ impl BootInfoFrameAllocator {
     pub unsafe fn init(memory_map: &'static MemoryMap) -> Self {
         Self {
             memory_map,
-            next: 0,
+            region_idx: 0,
+            next_addr: 0,
         }
-    }
-
-    fn usable_frames(&self) -> impl Iterator<Item = PhysFrame> + '_ {
-        let regions = self.memory_map.iter();
-        let usable_regions = regions.filter(|r| r.region_type == MemoryRegionType::Usable);
-        let addr_ranges = usable_regions.map(|r| r.range.start_addr()..r.range.end_addr());
-        let frame_addresses = addr_ranges.flat_map(|r| r.step_by(4096));
-        frame_addresses.map(|addr| PhysFrame::containing_address(PhysAddr::new(addr)))
     }
 }
 
-// SAFETY: `usable_frames()` yields only 4 KiB-aligned frames from regions
-// marked `MemoryRegionType::Usable` by the bootloader, and incrementing `next`
-// ensures each frame is handed out at most once.
+// SAFETY: Only yields 4 KiB-aligned frames completely contained within regions
+// marked `MemoryRegionType::Usable`, advancing `(region_idx, next_addr)`
+// monotonically so no frame is ever returned more than once.
 unsafe impl FrameAllocator<Size4KiB> for BootInfoFrameAllocator {
     fn allocate_frame(&mut self) -> Option<PhysFrame> {
-        let frame = self.usable_frames().nth(self.next);
-        self.next += 1;
-        frame
+        while self.region_idx < self.memory_map.len() {
+            let region = self.memory_map[self.region_idx];
+            if region.region_type != MemoryRegionType::Usable {
+                self.region_idx += 1;
+                self.next_addr = 0;
+                continue;
+            }
+
+            let start = region.range.start_addr();
+            let end = region.range.end_addr();
+            let addr = self.next_addr.max(start);
+
+            if let Some(next) = addr.checked_add(4096)
+                && next <= end
+            {
+                self.next_addr = next;
+                return Some(PhysFrame::containing_address(PhysAddr::new(addr)));
+            }
+
+            self.region_idx += 1;
+            self.next_addr = 0;
+        }
+        None
     }
 }

@@ -70,7 +70,12 @@ impl Future for SleepTicks {
             }
 
             let mut waiters = WAITERS.lock();
-            waiters.push((self.target_tick, cx.waker().clone()));
+            let already_registered = waiters
+                .iter()
+                .any(|(tick, waker)| *tick == self.target_tick && waker.will_wake(cx.waker()));
+            if !already_registered {
+                waiters.push((self.target_tick, cx.waker().clone()));
+            }
             NEXT_WAKE_TICK.fetch_min(self.target_tick, Ordering::Relaxed);
             Poll::Pending
         })

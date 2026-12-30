@@ -92,7 +92,3 @@ pub fn init() {
 pub fn selectors() -> GdtSelectors {
     GDT.1.public
 }
-
-pub fn privilege_stack_top() -> VirtAddr {
-    TSS.privilege_stack_table[0]
-}

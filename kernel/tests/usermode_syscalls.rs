@@ -10,7 +10,7 @@ use abi::{ABI_VERSION, Errno, decode_syscall_ret};
 use bootloader::BootInfo;
 use core::arch::global_asm;
 use core::panic::PanicInfo;
-use rust_kernel::allocator::{self, HEAP_START};
+use rust_kernel::allocator::HEAP_START;
 use rust_kernel::memory::{self, BootInfoFrameAllocator};
 use rust_kernel::syscall::{MAX_WRITE_LEN, validate_user_buffer};
 use rust_kernel::usermode::{self, USER_REGION_BASE};
@@ -129,15 +129,8 @@ pub extern "C" fn _start(boot_info: &'static BootInfo) -> ! {
 fn kernel_main(boot_info: &'static BootInfo) -> ! {
     rust_kernel::init();
 
-    let phys_mem_offset = VirtAddr::new(boot_info.physical_memory_offset);
-    // SAFETY: `bootloader 0.9` (`map_physical_memory`) maps all physical
-    // memory at `phys_mem_offset` and `memory::init` is called once.
-    let mut mapper = unsafe { memory::init(phys_mem_offset) };
-    // SAFETY: `boot_info.memory_map` is provided by the bootloader and all
-    // `Usable` regions are free at startup.
-    let mut frame_allocator = unsafe { BootInfoFrameAllocator::init(&boot_info.memory_map) };
-
-    allocator::init_heap(&mut mapper, &mut frame_allocator).expect("heap initialization failed");
+    // SAFETY: `boot_info` is supplied once by `bootloader 0.9` (`map_physical_memory`).
+    let (mapper, frame_allocator) = unsafe { memory::init_kernel_memory(boot_info) };
 
     interrupts::without_interrupts(|| {
         *MEM.lock() = Some(MemState {

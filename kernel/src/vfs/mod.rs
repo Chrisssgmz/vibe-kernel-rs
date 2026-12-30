@@ -43,8 +43,14 @@ pub struct SerialConsole;
 
 impl CharDevice for SerialConsole {
     fn write_bytes(&self, data: &[u8]) -> Result<usize, VfsError> {
-        let text = core::str::from_utf8(data).unwrap_or("\u{FFFD}");
-        crate::serial_print!("{text}");
+        for chunk in data.utf8_chunks() {
+            if !chunk.valid().is_empty() {
+                crate::serial_print!("{}", chunk.valid());
+            }
+            if !chunk.invalid().is_empty() {
+                crate::serial_print!("\u{FFFD}");
+            }
+        }
         Ok(data.len())
     }
 }
@@ -53,8 +59,14 @@ pub struct VgaConsole;
 
 impl CharDevice for VgaConsole {
     fn write_bytes(&self, data: &[u8]) -> Result<usize, VfsError> {
-        let text = core::str::from_utf8(data).unwrap_or("\u{FFFD}");
-        crate::print!("{text}");
+        for chunk in data.utf8_chunks() {
+            if !chunk.valid().is_empty() {
+                crate::print!("{}", chunk.valid());
+            }
+            if !chunk.invalid().is_empty() {
+                crate::print!("\u{FFFD}");
+            }
+        }
         Ok(data.len())
     }
 }

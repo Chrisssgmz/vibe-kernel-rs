@@ -9,6 +9,17 @@ use super::Locked;
 /// Fixed block sizes (must each be a power of two and at least `size_of::<ListNode>()`).
 const BLOCK_SIZES: &[usize] = &[8, 16, 32, 64, 128, 256, 512, 1024, 2048];
 
+const _: () = {
+    let mut i = 0;
+    while i < BLOCK_SIZES.len() {
+        let size = BLOCK_SIZES[i];
+        assert!(size.is_power_of_two());
+        assert!(size >= size_of::<ListNode>());
+        assert!(size >= align_of::<ListNode>());
+        i += 1;
+    }
+};
+
 struct ListNode {
     next: Option<&'static mut ListNode>,
 }
@@ -92,19 +103,14 @@ unsafe impl GlobalAlloc for Locked<FixedSizeBlockAllocator> {
             let mut allocator = self.lock();
             match list_index(&layout) {
                 Some(index) => {
-                    let block_size = BLOCK_SIZES[index];
-                    let block_align = block_size;
-                    assert!(size_of::<ListNode>() <= block_size);
-                    assert!(align_of::<ListNode>() <= block_align);
-
                     let new_node = ListNode {
                         next: allocator.list_heads[index].take(),
                     };
                     let new_node_ptr = ptr.cast::<ListNode>();
                     // SAFETY: `ptr` was allocated by `alloc` with at least
-                    // `block_size` bytes and `block_align` alignment, which we
-                    // asserted is sufficient to store an aligned `ListNode`.
-                    // Exclusive ownership is transferred back by `GlobalAlloc::dealloc`.
+                    // `BLOCK_SIZES[index]` bytes and alignment, verified at
+                    // compile time to fit an aligned `ListNode`. Exclusive
+                    // ownership is transferred back by `GlobalAlloc::dealloc`.
                     unsafe {
                         new_node_ptr.write(new_node);
                         allocator.list_heads[index] = Some(&mut *new_node_ptr);

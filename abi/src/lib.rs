@@ -66,11 +66,14 @@ impl Errno {
 }
 
 /// Decodes a raw `RAX` syscall return value into `Ok(value)` or `Err(Errno)`.
-pub fn decode_syscall_ret(raw: u64) -> Result<u64, Errno> {
+pub const fn decode_syscall_ret(raw: u64) -> Result<u64, Errno> {
     let signed = raw as i64;
     if signed < 0 {
         let code = signed.saturating_neg();
-        Err(Errno::from_i64(code).unwrap_or(Errno::InvalidArgument))
+        match Errno::from_i64(code) {
+            Some(errno) => Err(errno),
+            None => Err(Errno::InvalidArgument),
+        }
     } else {
         Ok(raw)
     }

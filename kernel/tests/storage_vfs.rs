@@ -8,15 +8,13 @@ extern crate alloc;
 
 use bootloader::BootInfo;
 use core::panic::PanicInfo;
-use rust_kernel::allocator;
-use rust_kernel::memory::{self, BootInfoFrameAllocator};
+use rust_kernel::memory;
 use rust_kernel::storage::ata_pio::AtaPioDrive;
 use rust_kernel::storage::ramdisk::RamDisk;
 use rust_kernel::storage::{BlockDevice, BlockError, SECTOR_SIZE};
 use rust_kernel::vfs::ramfs::RamFs;
 use rust_kernel::vfs::{CharDevice, FileSystem, Metadata, NodeType, SerialConsole, VfsError};
 use rust_kernel::{hlt_loop, test_panic_handler};
-use x86_64::VirtAddr;
 
 // SAFETY: `_start` is the unique freestanding entry point for the
 // `storage_vfs` integration test binary expected by `bootloader 0.9`,
@@ -29,15 +27,8 @@ pub extern "C" fn _start(boot_info: &'static BootInfo) -> ! {
 fn kernel_main(boot_info: &'static BootInfo) -> ! {
     rust_kernel::init();
 
-    let phys_mem_offset = VirtAddr::new(boot_info.physical_memory_offset);
-    // SAFETY: `bootloader 0.9` (`map_physical_memory`) maps all physical
-    // memory at `phys_mem_offset` and `memory::init` is called once.
-    let mut mapper = unsafe { memory::init(phys_mem_offset) };
-    // SAFETY: `boot_info.memory_map` is provided by the bootloader and all
-    // `Usable` regions are free at startup.
-    let mut frame_allocator = unsafe { BootInfoFrameAllocator::init(&boot_info.memory_map) };
-
-    allocator::init_heap(&mut mapper, &mut frame_allocator).expect("heap initialization failed");
+    // SAFETY: `boot_info` is supplied once by `bootloader 0.9` (`map_physical_memory`).
+    let _ = unsafe { memory::init_kernel_memory(boot_info) };
 
     test_main();
     hlt_loop();
