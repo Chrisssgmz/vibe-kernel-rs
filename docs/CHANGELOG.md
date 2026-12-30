@@ -4,6 +4,21 @@ Historial cronológico de hitos aprobados del proyecto `rust-kernel`.
 
 ---
 
+## [Etapa 2 — Fase U1] — `userland/libos`, Binario ELF `/bin/init` y Cargador ELF64 — 2026-12-30
+
+### Añadido
+- **Workspace independiente `userland/` (Ring 3, 0 dependencias externas):**
+  - Target `userland/x86_64-userland.json`, `userland/.cargo/config.toml` (`build-std`) y `userland/linker.ld` con 3 segmentos `PT_LOAD` W^X alineados a 4 KiB (`R E`, `R`, `RW`) en `0x0000_0080_0000_0000`.
+  - `userland/libos/`: wrappers seguros sobre `abi/` (`exit`, `write`, `clock_ticks`, `abi_version`), `Stdout`/`Stderr`, macros `print!`/`println!`/`eprint!`/`eprintln!`, macro `entry!` y `#[panic_handler]` de usuario.
+  - `userland/init/`: primer programa real de usuario en Rust 100 % seguro (0 `unsafe`) compilado a ELF64.
+- **Cargador ELF64 en el Kernel (`kernel/src/elf.rs`, `kernel/src/memory.rs`, `kernel/build.rs`):**
+  - `memory::phys_to_virt` y `map_user_page_with_flags` con permisos W^X (`NO_EXECUTE` cuando `EFER.NXE` está activo).
+  - Parser y cargador ELF64 estático (`validate_elf_header`, `load_elf`) con validación en 2 pasadas, carga vía alias físico (manteniendo `.text`/`.rodata` RO en Ring 3), puesta a cero de marcos y pila de 16 KiB con página de guarda.
+  - Empaquetado de `/bin/init` en `RamFs` y ejecución real en Ring 3 durante el arranque en `kernel/src/main.rs`.
+  - Suite `kernel/tests/userland_elf.rs`: rechazo de ELFs corruptos/maliciosos y ejecución real de `/bin/init` en Ring 3 (**11/11 suites en QEMU**).
+
+---
+
 ## [Auditoría Post-Etapa 1] — Optimización y Limpieza Integral — 2026-12-30
 
 ### Optimizado y Cambiado

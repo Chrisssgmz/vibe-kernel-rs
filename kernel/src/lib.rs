@@ -10,6 +10,7 @@ extern crate alloc;
 use core::panic::PanicInfo;
 
 pub mod allocator;
+pub mod elf;
 pub mod gdt;
 pub mod interrupts;
 pub mod keyboard;

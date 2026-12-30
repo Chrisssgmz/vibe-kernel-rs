@@ -1,5 +1,6 @@
-# Build artifacts (Cargo, bootimage, compiled core/alloc)
+# Build artifacts (Cargo, bootimage, compiled core/alloc, userland ELF builds)
 /target/
+/userland/target/
 **/*.rs.bk
 
 # Local agent workflow & working specs
