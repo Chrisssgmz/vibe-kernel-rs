@@ -1,5 +1,5 @@
 use core::arch::naked_asm;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use x86_64::VirtAddr;
 
@@ -9,17 +9,24 @@ use crate::gdt;
 /// completely disjoint from the kernel image (PML4 0) and kernel heap (PML4 136).
 pub const USER_REGION_BASE: u64 = 0x0000_0080_0000_0000;
 
-static KERNEL_RETURN_RSP: AtomicU64 = AtomicU64::new(0);
+/// Maximum nested `enter_user_mode` contexts supported (for synchronous `sys_spawn`).
+pub const MAX_NESTED_PROCESSES: usize = 4;
+
+static KERNEL_RETURN_STACK: [AtomicU64; MAX_NESTED_PROCESSES] =
+    [const { AtomicU64::new(0) }; MAX_NESTED_PROCESSES];
+static NESTING_DEPTH: AtomicUsize = AtomicUsize::new(0);
 
 /// Transitions from Ring 0 to Ring 3 at `entry` with user stack `user_stack_top`
 /// via `iretq`, returning the exit code passed by Ring 3 to `SyscallNumber::Exit`.
 ///
+/// Supports bounded nesting (`MAX_NESTED_PROCESSES`) for synchronous `sys_spawn`.
+///
 /// # Safety
-/// - `entry` must point to valid `x86_64` user-mode code mapped `USER_ACCESSIBLE`.
+/// - `entry` must point to valid `x86_64` user-mode code mapped `USER_ACCESSIBLE`
+///   in the currently active `CR3`.
 /// - `user_stack_top` must be 16-byte aligned and point to the top of a writable
 ///   `USER_ACCESSIBLE` user stack.
 /// - `gdt::init()` and `syscall::init()` must have completed before calling.
-/// - Must not be called reentrantly (single active Ring 3 context).
 pub unsafe fn enter_user_mode(entry: VirtAddr, user_stack_top: VirtAddr) -> u64 {
     assert!(
         entry.as_u64() >= abi::USER_SPACE_START as u64
@@ -33,31 +40,45 @@ pub unsafe fn enter_user_mode(entry: VirtAddr, user_stack_top: VirtAddr) -> u64 
         "Ring 3 stack pointer invalid or misaligned"
     );
 
+    let slot = NESTING_DEPTH.fetch_add(1, Ordering::AcqRel);
+    assert!(
+        slot < MAX_NESTED_PROCESSES,
+        "Exceeded maximum nested Ring 3 process depth"
+    );
+
+    let slot_ptr = &KERNEL_RETURN_STACK[slot] as *const AtomicU64 as u64;
     let sel = gdt::selectors();
+
     // SAFETY: Caller upholds mapped `entry` and `user_stack_top`; GDT user
-    // selectors carry RPL=3 (`0x23` / `0x1B`); `enter_user_mode_asm` saves
-    // Ring 0 callee-saved registers and `RSP` before executing `iretq`.
+    // selectors carry RPL=3 (`0x23` / `0x1B`); `slot_ptr` points to this
+    // nesting level's exclusive `'static` return-RSP slot.
     unsafe {
         enter_user_mode_asm(
             entry.as_u64(),
             user_stack_top.as_u64(),
             u64::from(sel.user_code.0),
             u64::from(sel.user_data.0),
+            slot_ptr,
         )
     }
 }
 
-/// Restores the saved Ring 0 context from [`enter_user_mode`] and returns
-/// `exit_code` to its caller.
+/// Restores the most recent saved Ring 0 context from [`enter_user_mode`] and
+/// returns `exit_code` to its caller.
 ///
 /// # Safety
 /// Must be called exclusively from Ring 0 syscall handling (`SyscallNumber::Exit`)
 /// while a corresponding [`enter_user_mode`] frame is active on the kernel stack.
 pub(crate) unsafe fn exit_from_user_mode(exit_code: u64) -> ! {
-    let saved_rsp = KERNEL_RETURN_RSP.swap(0, Ordering::AcqRel);
+    let prev_depth = NESTING_DEPTH.fetch_sub(1, Ordering::AcqRel);
+    assert!(
+        prev_depth > 0,
+        "SyscallNumber::Exit invoked with no active Ring 0 return context"
+    );
+    let saved_rsp = KERNEL_RETURN_STACK[prev_depth - 1].swap(0, Ordering::AcqRel);
     assert!(
         saved_rsp != 0,
-        "SyscallNumber::Exit invoked with no active Ring 0 return context"
+        "Saved Ring 0 RSP slot unexpectedly empty on Exit"
     );
     // SAFETY: `saved_rsp` was written by `enter_user_mode_asm` and points to
     // the exact saved callee-saved register frame and return address on the
@@ -66,15 +87,17 @@ pub(crate) unsafe fn exit_from_user_mode(exit_code: u64) -> ! {
 }
 
 // SAFETY: Saves all System V AMD64 callee-saved registers and current Ring 0
-// `RSP` into `KERNEL_RETURN_RSP`, constructs a valid 64-bit `iretq` frame with
-// Ring 3 selectors and `RFLAGS = 0x202` (`IF=1`), zeroes all general-purpose
-// registers to prevent leaking kernel data to Ring 3, and executes `iretq`.
+// `RSP` into `[r8]` (`KERNEL_RETURN_STACK[slot]`), constructs a valid 64-bit
+// `iretq` frame with Ring 3 selectors and `RFLAGS = 0x202` (`IF=1`), zeroes
+// all general-purpose registers to prevent leaking kernel data to Ring 3, and
+// executes `iretq`.
 #[unsafe(naked)]
 unsafe extern "C" fn enter_user_mode_asm(
     _entry: u64,
     _user_rsp: u64,
     _user_cs: u64,
     _user_ss: u64,
+    _slot_ptr: u64,
 ) -> u64 {
     naked_asm!(
         "push rbp",
@@ -83,7 +106,7 @@ unsafe extern "C" fn enter_user_mode_asm(
         "push r13",
         "push r14",
         "push r15",
-        "mov [rip + {saved_rsp}], rsp",
+        "mov [r8], rsp",
         "push rcx",
         "push rsi",
         "push 0x202",
@@ -105,7 +128,6 @@ unsafe extern "C" fn enter_user_mode_asm(
         "xor r14, r14",
         "xor r15, r15",
         "iretq",
-        saved_rsp = sym KERNEL_RETURN_RSP,
     );
 }
 

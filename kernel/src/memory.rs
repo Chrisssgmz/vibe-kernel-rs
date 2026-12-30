@@ -2,7 +2,9 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use bootloader::BootInfo;
 use bootloader::bootinfo::{MemoryMap, MemoryRegionType};
-use x86_64::registers::control::Cr3;
+use spin::Mutex;
+use x86_64::instructions::interrupts;
+use x86_64::registers::control::{Cr3, Cr3Flags};
 use x86_64::registers::model_specific::{Efer, EferFlags};
 use x86_64::structures::paging::mapper::MapToError;
 use x86_64::structures::paging::{
@@ -10,29 +12,59 @@ use x86_64::structures::paging::{
 };
 use x86_64::{PhysAddr, VirtAddr};
 
-static PHYSICAL_MEMORY_OFFSET: AtomicU64 = AtomicU64::new(0);
+/// PML4 index dedicated exclusively to private per-process Ring 3 mappings
+/// (`0x0000_0080_0000_0000..0x0000_0100_0000_0000`, 512 GiB).
+pub const USER_PML4_INDEX: usize = 1;
 
-/// Initializes 4-level paging, the physical frame allocator, and the kernel
-/// heap from the bootloader's [`BootInfo`].
+static PHYSICAL_MEMORY_OFFSET: AtomicU64 = AtomicU64::new(0);
+static KERNEL_L4_FRAME: AtomicU64 = AtomicU64::new(0);
+static GLOBAL_FRAME_ALLOCATOR: Mutex<Option<BootInfoFrameAllocator>> = Mutex::new(None);
+
+/// Zero-sized handle delegating physical frame allocation to the single global
+/// [`BootInfoFrameAllocator`] behind a `without_interrupts`-protected mutex.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GlobalFrameAllocator;
+
+// SAFETY: Delegates exclusively to the single `BootInfoFrameAllocator`
+// instance serialized under `without_interrupts`, guaranteeing monotonic
+// non-overlapping 4 KiB frame allocation across the entire kernel.
+unsafe impl FrameAllocator<Size4KiB> for GlobalFrameAllocator {
+    fn allocate_frame(&mut self) -> Option<PhysFrame<Size4KiB>> {
+        interrupts::without_interrupts(|| {
+            GLOBAL_FRAME_ALLOCATOR
+                .lock()
+                .as_mut()
+                .and_then(FrameAllocator::allocate_frame)
+        })
+    }
+}
+
+/// Initializes 4-level paging, the global physical frame allocator, and the
+/// kernel heap from the bootloader's [`BootInfo`].
 ///
 /// # Safety
 /// Must be called at most once during kernel startup with the valid
 /// `boot_info` supplied by `bootloader 0.9` (`map_physical_memory`).
 pub unsafe fn init_kernel_memory(
     boot_info: &'static BootInfo,
-) -> (OffsetPageTable<'static>, BootInfoFrameAllocator) {
+) -> (OffsetPageTable<'static>, GlobalFrameAllocator) {
     let phys_mem_offset = VirtAddr::new(boot_info.physical_memory_offset);
     // SAFETY: Caller guarantees `boot_info` maps all physical memory at
     // `physical_memory_offset` and this function runs at most once.
     let mut mapper = unsafe { init(phys_mem_offset) };
     // SAFETY: Caller guarantees `boot_info.memory_map` is valid and usable
     // frames are free at startup.
-    let mut frame_allocator = unsafe { BootInfoFrameAllocator::init(&boot_info.memory_map) };
+    let frame_allocator = unsafe { BootInfoFrameAllocator::init(&boot_info.memory_map) };
 
-    crate::allocator::init_heap(&mut mapper, &mut frame_allocator)
+    interrupts::without_interrupts(|| {
+        *GLOBAL_FRAME_ALLOCATOR.lock() = Some(frame_allocator);
+    });
+
+    let mut global_alloc = GlobalFrameAllocator;
+    crate::allocator::init_heap(&mut mapper, &mut global_alloc)
         .expect("heap initialization failed");
 
-    (mapper, frame_allocator)
+    (mapper, global_alloc)
 }
 
 /// Initialize a new `OffsetPageTable` backed by the active level-4 page table.
@@ -44,12 +76,81 @@ pub unsafe fn init_kernel_memory(
 /// active level-4 page table.
 pub unsafe fn init(physical_memory_offset: VirtAddr) -> OffsetPageTable<'static> {
     PHYSICAL_MEMORY_OFFSET.store(physical_memory_offset.as_u64(), Ordering::Release);
+    let (l4_frame, _) = Cr3::read();
+    KERNEL_L4_FRAME.store(l4_frame.start_address().as_u64(), Ordering::Release);
     // SAFETY: Upheld by the caller's contract on `physical_memory_offset` and
     // single-invocation exclusivity.
     let level_4_table = unsafe { active_level_4_table(physical_memory_offset) };
     // SAFETY: `level_4_table` points to the active L4 table and all physical
     // memory is mapped at `physical_memory_offset`.
     unsafe { OffsetPageTable::new(level_4_table, physical_memory_offset) }
+}
+
+/// Returns the master kernel level-4 page table physical frame saved at boot.
+pub fn kernel_l4_frame() -> PhysFrame<Size4KiB> {
+    let addr = KERNEL_L4_FRAME.load(Ordering::Acquire);
+    assert!(addr != 0, "memory::init must run before kernel_l4_frame");
+    PhysFrame::containing_address(PhysAddr::new(addr))
+}
+
+/// Allocates a new isolated level-4 page table cloning all kernel mappings
+/// while clearing `PML4[USER_PML4_INDEX]` so each process owns a private
+/// 512 GiB user address space.
+///
+/// # Safety
+/// Must be called after `init_kernel_memory`; returned frame must be owned by
+/// a single process address space.
+pub unsafe fn create_user_address_space() -> Result<PhysFrame<Size4KiB>, MapToError<Size4KiB>> {
+    let mut alloc = GlobalFrameAllocator;
+    let new_l4_frame = alloc
+        .allocate_frame()
+        .ok_or(MapToError::FrameAllocationFailed)?;
+
+    let src_virt =
+        phys_to_virt(kernel_l4_frame().start_address()).ok_or(MapToError::FrameAllocationFailed)?;
+    let dst_virt =
+        phys_to_virt(new_l4_frame.start_address()).ok_or(MapToError::FrameAllocationFailed)?;
+
+    // SAFETY: `src_virt` is the valid 4 KiB master kernel L4 table and
+    // `dst_virt` is a freshly allocated exclusive 4 KiB physical frame.
+    unsafe {
+        core::ptr::copy_nonoverlapping(
+            src_virt.as_ptr::<PageTable>(),
+            dst_virt.as_mut_ptr::<PageTable>(),
+            1,
+        );
+        let dst_table = &mut *dst_virt.as_mut_ptr::<PageTable>();
+        dst_table[USER_PML4_INDEX].set_unused();
+    }
+
+    Ok(new_l4_frame)
+}
+
+/// Constructs an `OffsetPageTable` targeting any level-4 page table frame.
+///
+/// # Safety
+/// Caller must guarantee exclusive mutable access to `l4_frame`'s page tables
+/// for the lifetime of the returned `OffsetPageTable`.
+pub unsafe fn mapper_for_l4(l4_frame: PhysFrame<Size4KiB>) -> OffsetPageTable<'static> {
+    let phys_offset = VirtAddr::new(PHYSICAL_MEMORY_OFFSET.load(Ordering::Acquire));
+    let virt = phys_offset + l4_frame.start_address().as_u64();
+    // SAFETY: `virt` is the mapped virtual address of `l4_frame`; caller
+    // ensures non-aliasing mutable ownership.
+    let table = unsafe { &mut *virt.as_mut_ptr::<PageTable>() };
+    // SAFETY: All physical memory is mapped at `phys_offset`.
+    unsafe { OffsetPageTable::new(table, phys_offset) }
+}
+
+/// Switches the active hardware `CR3` register to `l4_frame`.
+///
+/// # Safety
+/// `l4_frame` must contain all active kernel Ring 0 mappings (code, stacks,
+/// GDT/IDT/TSS, kernel heap, and direct physical-memory map).
+pub unsafe fn switch_address_space(l4_frame: PhysFrame<Size4KiB>) {
+    // SAFETY: Upheld by caller's invariant that `l4_frame` clones kernel L4.
+    unsafe {
+        Cr3::write(l4_frame, Cr3Flags::empty());
+    }
 }
 
 /// Returns a mutable reference to the active level-4 page table.
@@ -128,10 +229,7 @@ pub unsafe fn map_user_page(
     unsafe { map_user_page_with_flags(mapper, frame_allocator, page, writable, true) }
 }
 
-/// Walks the active 4-level page tables in read-only mode to verify that every
-/// 4 KiB page spanned by `[start, start + len)` is `PRESENT` and
-/// `USER_ACCESSIBLE` at every paging level.
-pub fn is_user_readable(start: VirtAddr, len: usize) -> bool {
+fn check_user_mapping(start: VirtAddr, len: usize, require_write: bool) -> bool {
     if len == 0 {
         return true;
     }
@@ -147,7 +245,10 @@ pub fn is_user_readable(start: VirtAddr, len: usize) -> bool {
     let last_page = last_byte & !0xFFF;
 
     let (l4_frame, _) = Cr3::read();
-    let required = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE;
+    let mut required = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE;
+    if require_write {
+        required |= PageTableFlags::WRITABLE;
+    }
 
     while current <= last_page {
         let Ok(addr) = VirtAddr::try_new(current) else {
@@ -190,6 +291,18 @@ pub fn is_user_readable(start: VirtAddr, len: usize) -> bool {
     }
 
     true
+}
+
+/// Verifies in read-only mode that every 4 KiB page spanned by `[start, start + len)`
+/// is `PRESENT | USER_ACCESSIBLE` across all 4 paging levels.
+pub fn is_user_readable(start: VirtAddr, len: usize) -> bool {
+    check_user_mapping(start, len, false)
+}
+
+/// Verifies in read-only mode that every 4 KiB page spanned by `[start, start + len)`
+/// is `PRESENT | WRITABLE | USER_ACCESSIBLE` across all 4 paging levels.
+pub fn is_user_writable(start: VirtAddr, len: usize) -> bool {
+    check_user_mapping(start, len, true)
 }
 
 /// An O(1) `FrameAllocator` that hands out usable 4 KiB frames monotonically

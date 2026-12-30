@@ -6,27 +6,27 @@
 
 extern crate alloc;
 
-use alloc::vec;
 use bootloader::BootInfo;
 use core::panic::PanicInfo;
 use rust_kernel::elf::{self, ElfError};
-use rust_kernel::memory::{self, BootInfoFrameAllocator};
+use rust_kernel::memory::{self, GlobalFrameAllocator};
 use rust_kernel::vfs::FileSystem;
-use rust_kernel::vfs::ramfs::RamFs;
-use rust_kernel::{hlt_loop, test_panic_handler, usermode};
+use rust_kernel::{hlt_loop, process, test_panic_handler, vfs};
 use spin::Mutex;
 use x86_64::instructions::interrupts;
 use x86_64::structures::paging::OffsetPageTable;
 
 struct MemState {
     mapper: OffsetPageTable<'static>,
-    frame_allocator: BootInfoFrameAllocator,
+    frame_allocator: GlobalFrameAllocator,
 }
 
 static MEM: Mutex<Option<MemState>> = Mutex::new(None);
 
 #[cfg(has_userland_init)]
 static INIT_ELF: &[u8] = include_bytes!("../../userland/target/x86_64-userland/release/init");
+#[cfg(has_userland_hello)]
+static HELLO_ELF: &[u8] = include_bytes!("../../userland/target/x86_64-userland/release/hello");
 
 // SAFETY: `_start` is the unique freestanding entry point for the
 // `userland_elf` integration test binary expected by `bootloader 0.9`.
@@ -120,34 +120,29 @@ fn test_elf_rejects_malformed_and_kernel_segments() {
 
 #[test_case]
 fn test_load_and_run_userland_init_elf() {
-    #[cfg(not(has_userland_init))]
-    panic!("userland/init ELF not built; run `cd userland && cargo build --release` first");
+    #[cfg(not(all(has_userland_init, has_userland_hello)))]
+    panic!("userland ELFs not built; run `cd userland && cargo build --release` first");
 
-    #[cfg(has_userland_init)]
+    #[cfg(all(has_userland_init, has_userland_hello))]
     {
-        let mut fs = RamFs::new();
-        fs.create_dir("/bin").expect("create /bin failed");
-        fs.create_file("/bin/init").expect("create /bin/init failed");
-        fs.write("/bin/init", 0, INIT_ELF)
-            .expect("write /bin/init failed");
-
-        let meta = fs.stat("/bin/init").expect("stat /bin/init failed");
-        let mut elf_bytes = vec![0u8; meta.size];
-        let n = fs
-            .read("/bin/init", 0, &mut elf_bytes)
-            .expect("read /bin/init failed");
-        assert_eq!(n, INIT_ELF.len());
-
-        let loaded = interrupts::without_interrupts(|| {
-            let mut guard = MEM.lock();
-            let mem = guard.as_mut().expect("memory state not initialized");
-            // SAFETY: Validated `userland/init` ELF mapped into unused PML4 index 1.
-            unsafe { elf::load_elf(&elf_bytes, &mut mem.mapper, &mut mem.frame_allocator) }
-                .expect("failed to load userland/init ELF")
+        vfs::with_root_fs(|fs| {
+            fs.create_dir("/bin").expect("create /bin failed");
+            fs.create_dir("/etc").expect("create /etc failed");
+            fs.create_dir("/tmp").expect("create /tmp failed");
+            fs.create_file("/etc/motd").expect("create /etc/motd failed");
+            fs.write("/etc/motd", 0, b"Rust OS ELF test\n")
+                .expect("write /etc/motd failed");
+            fs.create_file("/bin/init").expect("create /bin/init failed");
+            fs.write("/bin/init", 0, INIT_ELF)
+                .expect("write /bin/init failed");
+            fs.create_file("/bin/hello")
+                .expect("create /bin/hello failed");
+            fs.write("/bin/hello", 0, HELLO_ELF)
+                .expect("write /bin/hello failed");
         });
 
-        // SAFETY: `loaded.entry` and `loaded.stack_top` were mapped and zeroed by `elf::load_elf`.
-        let exit_code = unsafe { usermode::enter_user_mode(loaded.entry, loaded.stack_top) };
+        let pid = process::spawn_from_vfs("/bin/init").expect("failed to spawn /bin/init");
+        let exit_code = process::wait_pid(pid).expect("wait_pid(/bin/init) failed");
         assert_eq!(exit_code, 0);
     }
 }

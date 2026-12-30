@@ -3,7 +3,10 @@
 use core::fmt;
 use core::panic::PanicInfo;
 
-pub use abi::{ABI_VERSION, Errno, FD_STDERR, FD_STDOUT, SyscallNumber, decode_syscall_ret};
+pub use abi::{
+    ABI_VERSION, Errno, FD_STDERR, FD_STDIN, FD_STDOUT, O_CREATE, O_RDONLY, O_RDWR, O_WRONLY,
+    SyscallNumber, decode_syscall_ret,
+};
 
 mod syscall;
 
@@ -12,7 +15,7 @@ pub fn exit(code: u64) -> ! {
     syscall::syscall1_noreturn(SyscallNumber::Exit, code)
 }
 
-/// Writes `buf` to file descriptor `fd` (`FD_STDOUT` or `FD_STDERR`).
+/// Writes `buf` to file descriptor `fd` (`FD_STDOUT`, `FD_STDERR`, or open VFS file).
 pub fn write(fd: u64, buf: &[u8]) -> Result<usize, Errno> {
     let raw = syscall::syscall3(
         SyscallNumber::Write,
@@ -21,6 +24,103 @@ pub fn write(fd: u64, buf: &[u8]) -> Result<usize, Errno> {
         buf.len() as u64,
     );
     decode_syscall_ret(raw).map(|n| n as usize)
+}
+
+/// Reads up to `buf.len()` bytes from `fd` (`FD_STDIN` or open VFS file).
+pub fn read(fd: u64, buf: &mut [u8]) -> Result<usize, Errno> {
+    let raw = syscall::syscall3(
+        SyscallNumber::Read,
+        fd,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+    );
+    decode_syscall_ret(raw).map(|n| n as usize)
+}
+
+/// Opens a file in the kernel VFS and returns its file descriptor.
+pub fn open(path: &str, flags: u64) -> Result<u64, Errno> {
+    let raw = syscall::syscall3(
+        SyscallNumber::Open,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        flags,
+    );
+    decode_syscall_ret(raw)
+}
+
+/// Closes a previously opened file descriptor.
+pub fn close(fd: u64) -> Result<(), Errno> {
+    let raw = syscall::syscall1(SyscallNumber::Close, fd);
+    decode_syscall_ret(raw).map(|_| ())
+}
+
+/// Returns the PID of the current Ring 3 process.
+pub fn getpid() -> u64 {
+    syscall::syscall0(SyscallNumber::GetPid)
+}
+
+/// Queries (`addr == 0`) or adjusts the process program break (`sys_brk`).
+pub fn brk(addr: u64) -> Result<u64, Errno> {
+    let raw = syscall::syscall1(SyscallNumber::Brk, addr);
+    decode_syscall_ret(raw)
+}
+
+/// Spawns a child ELF process from the VFS at `path` and returns its PID.
+pub fn spawn(path: &str) -> Result<u64, Errno> {
+    let raw = syscall::syscall2(SyscallNumber::Spawn, path.as_ptr() as u64, path.len() as u64);
+    decode_syscall_ret(raw)
+}
+
+/// Waits for and reaps child process `pid`, returning its exit code.
+pub fn waitpid(pid: u64) -> Result<u64, Errno> {
+    let raw = syscall::syscall1(SyscallNumber::WaitPid, pid);
+    decode_syscall_ret(raw)
+}
+
+/// Safe owned view over a contiguous region allocated from the process heap via [`brk`].
+pub struct BrkBuffer {
+    ptr: *mut u8,
+    len: usize,
+}
+
+impl BrkBuffer {
+    /// Grows the process break by `len` bytes and wraps the newly mapped zeroed region.
+    pub fn alloc(len: usize) -> Result<Self, Errno> {
+        let old_brk = brk(0)?;
+        if old_brk == 0 {
+            return Err(Errno::OutOfMemory);
+        }
+        let new_brk = old_brk.checked_add(len as u64).ok_or(Errno::OutOfMemory)?;
+        let actual = brk(new_brk)?;
+        if actual < new_brk {
+            return Err(Errno::OutOfMemory);
+        }
+        Ok(Self {
+            ptr: old_brk as *mut u8,
+            len,
+        })
+    }
+
+    /// Starting virtual address of this heap allocation.
+    pub fn addr(&self) -> u64 {
+        self.ptr as u64
+    }
+
+    /// Shared slice view over the allocated bytes.
+    pub fn as_slice(&self) -> &[u8] {
+        // SAFETY: `self.ptr..self.ptr + self.len` is a non-null region freshly
+        // mapped and zeroed by the kernel via `sys_brk` exclusively for this
+        // process; `&self` prevents aliasing mutable borrows.
+        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+    }
+
+    /// Mutable slice view over the allocated bytes.
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        // SAFETY: `self.ptr..self.ptr + self.len` is a non-null region freshly
+        // mapped and zeroed by the kernel via `sys_brk` exclusively for this
+        // process; `&mut self` guarantees exclusive access.
+        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
 }
 
 /// Returns the kernel PIT tick counter (`100 Hz`).

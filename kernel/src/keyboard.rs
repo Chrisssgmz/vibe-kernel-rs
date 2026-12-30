@@ -11,8 +11,10 @@ use x86_64::instructions::port::Port;
 
 const PS2_DATA_PORT: u16 = 0x60;
 const SCANCODE_QUEUE_CAPACITY: usize = 100;
+const STDIN_QUEUE_CAPACITY: usize = 256;
 
 static SCANCODE_QUEUE: Once<ArrayQueue<u8>> = Once::new();
+static STDIN_QUEUE: Once<ArrayQueue<u8>> = Once::new();
 static WAKER: AtomicWaker = AtomicWaker::new();
 
 static KEYBOARD: Lazy<Mutex<Keyboard<layouts::Us104Key, ScancodeSet1>>> = Lazy::new(|| {
@@ -22,6 +24,17 @@ static KEYBOARD: Lazy<Mutex<Keyboard<layouts::Us104Key, ScancodeSet1>>> = Lazy::
         HandleControl::Ignore,
     ))
 });
+
+/// Pushes a decoded input byte into the lock-free `FD_STDIN` buffer.
+pub fn push_stdin_byte(byte: u8) {
+    let queue = STDIN_QUEUE.call_once(|| ArrayQueue::new(STDIN_QUEUE_CAPACITY));
+    let _ = queue.push(byte);
+}
+
+/// Pops a decoded input byte from `FD_STDIN` without blocking.
+pub fn try_pop_stdin_byte() -> Option<u8> {
+    STDIN_QUEUE.get().and_then(|q| q.pop())
+}
 
 /// Pushes a raw PS/2 scancode into the lock-free queue and wakes any waiting
 /// stream consumer. Safe to invoke from IRQ 1 without locking VGA/UART.
@@ -103,6 +116,10 @@ pub async fn print_keypresses() {
         if let Some(key) = decode_scancode(scancode) {
             match key {
                 DecodedKey::Unicode(character) => {
+                    let mut utf8 = [0u8; 4];
+                    for &b in character.encode_utf8(&mut utf8).as_bytes() {
+                        push_stdin_byte(b);
+                    }
                     crate::print!("{character}");
                     crate::serial_print!("{character}");
                 }

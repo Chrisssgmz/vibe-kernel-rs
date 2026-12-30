@@ -13,6 +13,8 @@ use rust_kernel::{hlt_loop, kprintln};
 
 #[cfg(all(not(test), has_userland_init))]
 static INIT_ELF: &[u8] = include_bytes!("../../userland/target/x86_64-userland/release/init");
+#[cfg(all(not(test), has_userland_hello))]
+static HELLO_ELF: &[u8] = include_bytes!("../../userland/target/x86_64-userland/release/hello");
 
 // SAFETY: `_start` is the unique freestanding entry point expected by
 // `bootloader 0.9` and the linker. Under the x86_64 System V C ABI, the
@@ -35,9 +37,8 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     );
 
     // SAFETY: `boot_info` is supplied once by `bootloader 0.9` (`map_physical_memory`).
-    #[allow(unused_variables, unused_mut)]
-    let (mut mapper, mut frame_allocator) = unsafe { memory::init_kernel_memory(boot_info) };
-    kprintln!("Memory (4-level paging, frame allocator & 100 KiB heap) initialized");
+    let _ = unsafe { memory::init_kernel_memory(boot_info) };
+    kprintln!("Memory (4-level paging, frame allocator & 256 KiB heap) initialized");
 
     match AtaPioDrive::probe_primary_master(true) {
         Ok(drive) => {
@@ -62,34 +63,35 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
     {
         #[cfg(has_userland_init)]
         {
-            extern crate alloc;
-            use alloc::vec;
             use rust_kernel::vfs::FileSystem;
-            use rust_kernel::vfs::ramfs::RamFs;
-            use rust_kernel::{elf, usermode};
+            use rust_kernel::{process, vfs};
 
-            let mut fs = RamFs::new();
-            fs.create_dir("/bin").expect("create /bin failed");
-            fs.create_file("/bin/init").expect("create /bin/init failed");
-            fs.write("/bin/init", 0, INIT_ELF)
-                .expect("write /bin/init failed");
+            vfs::with_root_fs(|fs| {
+                fs.create_dir("/bin").expect("create /bin failed");
+                fs.create_dir("/etc").expect("create /etc failed");
+                fs.create_dir("/tmp").expect("create /tmp failed");
 
-            let meta = fs.stat("/bin/init").expect("stat /bin/init failed");
-            let mut elf_buf = vec![0u8; meta.size];
-            let read_len = fs
-                .read("/bin/init", 0, &mut elf_buf)
-                .expect("read /bin/init failed");
-            assert_eq!(read_len, meta.size);
+                fs.create_file("/etc/motd").expect("create /etc/motd failed");
+                fs.write("/etc/motd", 0, b"Welcome to Rust OS (ABI v2)\n")
+                    .expect("write /etc/motd failed");
 
-            kprintln!("Loading /bin/init ({read_len} bytes) into Ring 3...");
-            // SAFETY: `mapper` and `frame_allocator` are initialized and
-            // `/bin/init` is loaded once into an unused user-space region.
-            let loaded = unsafe { elf::load_elf(&elf_buf, &mut mapper, &mut frame_allocator) }
-                .expect("failed to load /bin/init ELF");
-            // SAFETY: `loaded` points to the validated Ring 3 ELF entry and
-            // 16-byte aligned guarded user stack.
-            let exit_code = unsafe { usermode::enter_user_mode(loaded.entry, loaded.stack_top) };
-            kprintln!("/bin/init exited with code {exit_code}");
+                fs.create_file("/bin/init").expect("create /bin/init failed");
+                fs.write("/bin/init", 0, INIT_ELF)
+                    .expect("write /bin/init failed");
+
+                #[cfg(has_userland_hello)]
+                {
+                    fs.create_file("/bin/hello")
+                        .expect("create /bin/hello failed");
+                    fs.write("/bin/hello", 0, HELLO_ELF)
+                        .expect("write /bin/hello failed");
+                }
+            });
+
+            kprintln!("Spawning /bin/init ({} bytes) in isolated CR3...", INIT_ELF.len());
+            let pid = process::spawn_from_vfs("/bin/init").expect("failed to spawn /bin/init");
+            let exit_code = process::wait_pid(pid).expect("wait_pid(/bin/init) failed");
+            kprintln!("/bin/init (pid={}) exited with code {exit_code}", pid.0);
         }
 
         use rust_kernel::keyboard;

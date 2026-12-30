@@ -4,6 +4,24 @@ Historial cronológico de hitos aprobados del proyecto `rust-kernel`.
 
 ---
 
+## [Etapa 2 — Fase U2] — Procesos Aislados (`CR3` + PCB) y Syscalls Completas (ABI v2) — 2026-12-30
+
+### Añadido
+- **ABI v2 (`abi/src/lib.rs`, 0 dependencias, 0 `unsafe`):** `ABI_VERSION = 2`, `FD_STDIN`, banderas `O_RDONLY`/`O_WRONLY`/`O_RDWR`/`O_CREATE`, syscalls `Read`, `Open`, `Close`, `GetPid`, `Brk`, `Spawn`, `WaitPid` y errores `NotFound`, `AlreadyExists`, `OutOfMemory`, `TooManyOpenFiles`, `WouldBlock`, `ExecFormatError`.
+- **Aislamiento real por `CR3` y Gestor de Procesos (`kernel/src/memory.rs`, `kernel/src/process.rs`, `kernel/src/allocator.rs`):**
+  - `GlobalFrameAllocator`, `KERNEL_L4_FRAME`, `create_user_address_space` (clona L4 del kernel y limpia `PML4[1]` privado de 512 GiB), `mapper_for_l4`, `switch_address_space` e `is_user_writable` (validación en los 4 niveles).
+  - Heap del kernel ampliado a `256 KiB` (64 páginas).
+  - PCB (`Process` con `Pid`, `l4_frame`, `fd_table`, `brk_*`, `state`), `spawn_from_vfs`, `wait_pid`, operaciones de FDs sobre `ROOT_FS` (`vfs::with_root_fs`) y `FD_STDIN` (`keyboard::STDIN_QUEUE`), y `adjust_brk` con páginas W^X (`NO_EXECUTE`) puestas a cero bajo demanda.
+- **Syscalls anidadas seguras (`kernel/src/syscall.rs`, `kernel/src/usermode.rs`):**
+  - Pool `SYSCALL_STACKS` (`4 × 16 KiB`) y pila `KERNEL_RETURN_STACK[4]` para `sys_spawn` anidado sin corrupción de pilas.
+  - `validate_user_buffer_mut` (bloquea `sys_read` sobre `.text`/`.rodata`), preservación de registros `rdi/rsi/rdx/r8/r9/r10` en `syscall_entry` (ABI System V) y `cli` antes de `sysretq`.
+- **Userland ABI v2 (`userland/libos/`, `userland/hello/`, `userland/init/`):**
+  - Wrappers seguros `read`, `open`, `close`, `getpid`, `brk`, `spawn`, `waitpid` y `BrkBuffer` seguro en `libos`.
+  - Segundo binario ELF64 `/bin/hello` (0 `unsafe`) y `/bin/init` ampliado (0 `unsafe`) verificando VFS, `FD_STDIN`, `brk`, `spawn`/`waitpid` y aislamiento real `CR3` en `0x80_0040_0000`.
+- **Pruebas (`kernel/tests/process_isolation.rs`):** nueva suite dedicada validando aislamiento `CR3`, VFS, `FD_STDIN`, `spawn`/`waitpid` y rechazo `Errno::BadAddress` al intentar escribir sobre páginas RO (**12/12 suites en QEMU** + arranque de producción verificado).
+
+---
+
 ## [Etapa 2 — Fase U1] — `userland/libos`, Binario ELF `/bin/init` y Cargador ELF64 — 2026-12-30
 
 ### Añadido
