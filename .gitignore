@@ -1,0 +1,19 @@
+# Build artifacts (Cargo, bootimage, compiled core/alloc)
+/target/
+**/*.rs.bk
+
+# Local agent workflow & working specs
+/.agents/
+/SPEC.md
+
+# OS & editor temporary files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+*.log
+
+# IDE settings
+.idea/
+.vscode/
