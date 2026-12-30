@@ -3,6 +3,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use bootloader::BootInfo;
 use bootloader::bootinfo::{MemoryMap, MemoryRegionType};
 use x86_64::registers::control::Cr3;
+use x86_64::registers::model_specific::{Efer, EferFlags};
 use x86_64::structures::paging::mapper::MapToError;
 use x86_64::structures::paging::{
     FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PhysFrame, Size4KiB,
@@ -66,18 +67,30 @@ unsafe fn active_level_4_table(physical_memory_offset: VirtAddr) -> &'static mut
     unsafe { &mut *page_table_ptr }
 }
 
-/// Maps a single 4 KiB virtual page for Ring 3 execution/data with
-/// `USER_ACCESSIBLE` set across all four page-table levels.
+/// Converts a physical address into its direct-mapped Ring 0 virtual address.
+pub fn phys_to_virt(phys: PhysAddr) -> Option<VirtAddr> {
+    let offset = PHYSICAL_MEMORY_OFFSET.load(Ordering::Acquire);
+    if offset == 0 {
+        return None;
+    }
+    let addr = offset.checked_add(phys.as_u64())?;
+    VirtAddr::try_new(addr).ok()
+}
+
+/// Maps a single 4 KiB virtual page for Ring 3 with `USER_ACCESSIBLE` set
+/// across all four page-table levels, honoring `writable` and `executable`
+/// (`NO_EXECUTE` is set when `!executable` and `EFER.NXE` is enabled).
 ///
 /// # Safety
 /// The caller must ensure `page` resides in user address space and does not
 /// alias any active kernel mapping.
-pub unsafe fn map_user_page(
+pub unsafe fn map_user_page_with_flags(
     mapper: &mut OffsetPageTable<'static>,
     frame_allocator: &mut impl FrameAllocator<Size4KiB>,
     page: Page<Size4KiB>,
     writable: bool,
-) -> Result<(), MapToError<Size4KiB>> {
+    executable: bool,
+) -> Result<PhysFrame<Size4KiB>, MapToError<Size4KiB>> {
     let frame = frame_allocator
         .allocate_frame()
         .ok_or(MapToError::FrameAllocationFailed)?;
@@ -87,6 +100,9 @@ pub unsafe fn map_user_page(
     if writable {
         leaf_flags |= PageTableFlags::WRITABLE;
     }
+    if !executable && Efer::read().contains(EferFlags::NO_EXECUTE_ENABLE) {
+        leaf_flags |= PageTableFlags::NO_EXECUTE;
+    }
 
     // SAFETY: `frame` is a freshly allocated unused physical frame and `page`
     // is verified by the caller to be in user space; flushed immediately.
@@ -95,7 +111,21 @@ pub unsafe fn map_user_page(
             .map_to_with_table_flags(page, frame, leaf_flags, parent_flags, frame_allocator)?
             .flush();
     }
-    Ok(())
+    Ok(frame)
+}
+
+/// Convenience wrapper mapping an executable user page with optional write access.
+///
+/// # Safety
+/// Same invariants as [`map_user_page_with_flags`].
+pub unsafe fn map_user_page(
+    mapper: &mut OffsetPageTable<'static>,
+    frame_allocator: &mut impl FrameAllocator<Size4KiB>,
+    page: Page<Size4KiB>,
+    writable: bool,
+) -> Result<PhysFrame<Size4KiB>, MapToError<Size4KiB>> {
+    // SAFETY: Upheld by caller contract.
+    unsafe { map_user_page_with_flags(mapper, frame_allocator, page, writable, true) }
 }
 
 /// Walks the active 4-level page tables in read-only mode to verify that every
