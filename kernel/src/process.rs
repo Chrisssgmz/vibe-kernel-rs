@@ -16,7 +16,7 @@ use x86_64::structures::paging::{Page, PhysFrame, Size4KiB};
 use crate::memory::{self, GlobalFrameAllocator};
 use crate::pipe::{self, PipeReader, PipeWriter};
 use crate::usermode::{self, TrapFrame};
-use crate::vfs::{CharDevice, FileSystem, SerialConsole, VfsError, VgaConsole};
+use crate::vfs::{CharDevice, SerialConsole, VfsError, VgaConsole};
 use crate::{elf, keyboard, syscall, vfs};
 
 /// Start of the per-process dynamic heap (`sys_brk`) inside private `PML4[1]`.
@@ -133,13 +133,10 @@ pub fn current_pid() -> Option<Pid> {
 /// until `Exit`, restores the caller's `CR3` and syscall stack, and returns
 /// the spawned child's [`Pid`].
 pub fn spawn_from_vfs(path: &str) -> Result<Pid, Errno> {
-    let elf_bytes = vfs::with_root_fs(|fs| {
-        let meta = fs.stat(path).map_err(map_vfs_error)?;
-        let mut buf = vec![0u8; meta.size];
-        let read_len = fs.read(path, 0, &mut buf).map_err(map_vfs_error)?;
-        buf.truncate(read_len);
-        Ok::<_, Errno>(buf)
-    })?;
+    let meta = vfs::stat(path).map_err(map_vfs_error)?;
+    let mut elf_bytes = vec![0u8; meta.size];
+    let read_len = vfs::read(path, 0, &mut elf_bytes).map_err(map_vfs_error)?;
+    elf_bytes.truncate(read_len);
 
     let depth = ACTIVE_DEPTH.fetch_add(1, Ordering::AcqRel);
     let _depth_guard = DepthGuard;
@@ -236,13 +233,10 @@ pub fn spawn_async_from_vfs(path: &str, stdin_fd: u64, stdout_fd: u64) -> Result
         Ok::<_, Errno>((stdin, stdout))
     })?;
 
-    let elf_bytes = vfs::with_root_fs(|fs| {
-        let meta = fs.stat(path).map_err(map_vfs_error)?;
-        let mut buf = vec![0u8; meta.size];
-        let read_len = fs.read(path, 0, &mut buf).map_err(map_vfs_error)?;
-        buf.truncate(read_len);
-        Ok::<_, Errno>(buf)
-    })?;
+    let meta = vfs::stat(path).map_err(map_vfs_error)?;
+    let mut elf_bytes = vec![0u8; meta.size];
+    let read_len = vfs::read(path, 0, &mut elf_bytes).map_err(map_vfs_error)?;
+    elf_bytes.truncate(read_len);
 
     // SAFETY: `init_kernel_memory` has completed; allocates an isolated L4 frame.
     let l4_frame = unsafe { memory::create_user_address_space() }.map_err(|_| Errno::OutOfMemory)?;
@@ -454,23 +448,20 @@ pub fn open_file(path: &str, flags: u64) -> Result<u64, Errno> {
         _ => return Err(Errno::InvalidArgument),
     };
 
-    vfs::with_root_fs(|fs| {
-        match fs.stat(path) {
-            Ok(meta) => {
-                if meta.node_type == crate::vfs::NodeType::Directory {
-                    return Err(Errno::InvalidArgument);
-                }
-                if trunc && writable {
-                    fs.truncate(path).map_err(map_vfs_error)?;
-                }
+    match vfs::stat(path) {
+        Ok(meta) => {
+            if meta.node_type == crate::vfs::NodeType::Directory {
+                return Err(Errno::InvalidArgument);
             }
-            Err(VfsError::NotFound) if create => {
-                fs.create_file(path).map_err(map_vfs_error)?;
+            if trunc && writable {
+                vfs::truncate(path).map_err(map_vfs_error)?;
             }
-            Err(err) => return Err(map_vfs_error(err)),
         }
-        Ok(())
-    })?;
+        Err(VfsError::NotFound) if create => {
+            vfs::create_file(path).map_err(map_vfs_error)?;
+        }
+        Err(err) => return Err(map_vfs_error(err)),
+    }
 
     interrupts::without_interrupts(|| {
         let mut table = PROCESS_TABLE.lock();
@@ -549,8 +540,7 @@ pub fn read_fd(fd: u64, dst: &mut [u8]) -> Result<usize, Errno> {
             if !readable {
                 return Err(Errno::PermissionDenied);
             }
-            let read_len =
-                vfs::with_root_fs(|fs| fs.read(&path, offset, dst).map_err(map_vfs_error))?;
+            let read_len = vfs::read(&path, offset, dst).map_err(map_vfs_error)?;
             interrupts::without_interrupts(|| {
                 if let Some(pcb) = PROCESS_TABLE.lock().get_mut(&pid)
                     && let Some(FileDescriptor::VfsFile {
@@ -595,8 +585,7 @@ pub fn write_fd(fd: u64, src: &[u8]) -> Result<usize, Errno> {
             if !writable {
                 return Err(Errno::PermissionDenied);
             }
-            let written =
-                vfs::with_root_fs(|fs| fs.write(&path, offset, src).map_err(map_vfs_error))?;
+            let written = vfs::write(&path, offset, src).map_err(map_vfs_error)?;
             interrupts::without_interrupts(|| {
                 if let Some(pcb) = PROCESS_TABLE.lock().get_mut(&pid)
                     && let Some(FileDescriptor::VfsFile {
@@ -658,10 +647,10 @@ pub fn adjust_brk(new_brk: u64) -> Result<u64, Errno> {
     })
 }
 
-/// Lists entries of directory `path` in `ROOT_FS` as newline-separated UTF-8
+/// Lists entries of directory `path` in the VFS as newline-separated UTF-8
 /// names written into `dst`.
 pub fn list_dir(path: &str, dst: &mut [u8]) -> Result<usize, Errno> {
-    let entries = vfs::with_root_fs(|fs| fs.list_dir(path).map_err(map_vfs_error))?;
+    let entries = vfs::list_dir(path).map_err(map_vfs_error)?;
     let mut written = 0usize;
     for name in entries {
         let bytes = name.as_bytes();
@@ -679,12 +668,12 @@ pub fn list_dir(path: &str, dst: &mut [u8]) -> Result<usize, Errno> {
     Ok(written)
 }
 
-/// Creates a new directory at `path` in the global root VFS.
+/// Creates a new directory at `path` in the VFS.
 pub fn create_dir(path: &str) -> Result<(), Errno> {
-    vfs::with_root_fs(|fs| fs.create_dir(path).map_err(map_vfs_error))
+    vfs::create_dir(path).map_err(map_vfs_error)
 }
 
-/// Removes a file or empty directory at `path` in the global root VFS.
+/// Removes a file or empty directory at `path` in the VFS.
 pub fn unlink(path: &str) -> Result<(), Errno> {
-    vfs::with_root_fs(|fs| fs.remove(path).map_err(map_vfs_error))
+    vfs::remove(path).map_err(map_vfs_error)
 }

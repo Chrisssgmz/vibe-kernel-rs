@@ -53,7 +53,22 @@ fn kernel_main(boot_info: &'static BootInfo) -> ! {
             );
         }
         Err(err) => {
-            kprintln!("Storage (ATA PIO unavailable: {err:?}; VFS RamFs ready)");
+            kprintln!("Storage (ATA PIO master unavailable: {err:?}; VFS RamFs ready)");
+        }
+    }
+
+    if let Ok(slave) = AtaPioDrive::probe_primary_slave(false) {
+        let sectors = slave.sector_count();
+        match rust_kernel::vfs::diskfs::DiskFs::mount_or_format(slave) {
+            Ok(disk_fs) => {
+                rust_kernel::vfs::mount_disk_fs(disk_fs);
+                kprintln!(
+                    "Persistent disk mounted at /disk (RUSTFS01, {sectors} sectors [RW])"
+                );
+            }
+            Err(err) => {
+                kprintln!("Persistent disk mount failed: {err:?}");
+            }
         }
     }
 
