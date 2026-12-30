@@ -153,6 +153,17 @@ impl FileSystem for RamFs {
         Ok(())
     }
 
+    fn truncate(&mut self, path: &str) -> Result<(), VfsError> {
+        let components = Self::parse_components(path)?;
+        match self.resolve_mut(&components)? {
+            Inode::File(content) => {
+                content.clear();
+                Ok(())
+            }
+            Inode::Directory(_) => Err(VfsError::IsDirectory),
+        }
+    }
+
     fn remove(&mut self, path: &str) -> Result<(), VfsError> {
         let components = Self::parse_components(path)?;
         let (entries, name) = self.parent_dir_mut(&components)?;

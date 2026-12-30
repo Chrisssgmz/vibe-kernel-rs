@@ -9,7 +9,7 @@ use self::fixed_size_block::FixedSizeBlockAllocator;
 pub mod fixed_size_block;
 
 pub const HEAP_START: usize = 0x_4444_4444_0000;
-pub const HEAP_SIZE: usize = 256 * 1024; // 256 KiB
+pub const HEAP_SIZE: usize = 512 * 1024; // 512 KiB
 
 #[global_allocator]
 static ALLOCATOR: Locked<FixedSizeBlockAllocator> = Locked::new(FixedSizeBlockAllocator::new());

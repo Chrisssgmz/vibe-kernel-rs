@@ -63,6 +63,7 @@ pub unsafe fn init_kernel_memory(
     let mut global_alloc = GlobalFrameAllocator;
     crate::allocator::init_heap(&mut mapper, &mut global_alloc)
         .expect("heap initialization failed");
+    crate::keyboard::init_queues();
 
     (mapper, global_alloc)
 }

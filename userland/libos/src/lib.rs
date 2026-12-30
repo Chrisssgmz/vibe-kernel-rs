@@ -4,8 +4,8 @@ use core::fmt;
 use core::panic::PanicInfo;
 
 pub use abi::{
-    ABI_VERSION, Errno, FD_STDERR, FD_STDIN, FD_STDOUT, O_CREATE, O_RDONLY, O_RDWR, O_WRONLY,
-    SyscallNumber, decode_syscall_ret,
+    ABI_VERSION, Errno, FD_STDERR, FD_STDIN, FD_STDOUT, O_CREATE, O_RDONLY, O_RDWR, O_TRUNC,
+    O_WRONLY, SyscallNumber, decode_syscall_ret,
 };
 
 mod syscall;
@@ -75,6 +75,76 @@ pub fn spawn(path: &str) -> Result<u64, Errno> {
 pub fn waitpid(pid: u64) -> Result<u64, Errno> {
     let raw = syscall::syscall1(SyscallNumber::WaitPid, pid);
     decode_syscall_ret(raw)
+}
+
+/// Lists entries of directory `path` as newline-separated UTF-8 names into `buf`.
+pub fn list_dir(path: &str, buf: &mut [u8]) -> Result<usize, Errno> {
+    let raw = syscall::syscall4(
+        SyscallNumber::ListDir,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+    );
+    decode_syscall_ret(raw).map(|n| n as usize)
+}
+
+/// Creates a new directory at `path` in the kernel VFS.
+pub fn mkdir(path: &str) -> Result<(), Errno> {
+    let raw = syscall::syscall2(SyscallNumber::Mkdir, path.as_ptr() as u64, path.len() as u64);
+    decode_syscall_ret(raw).map(|_| ())
+}
+
+/// Removes a file or empty directory at `path` in the kernel VFS.
+pub fn unlink(path: &str) -> Result<(), Errno> {
+    let raw = syscall::syscall2(
+        SyscallNumber::Unlink,
+        path.as_ptr() as u64,
+        path.len() as u64,
+    );
+    decode_syscall_ret(raw).map(|_| ())
+}
+
+/// Yields the CPU until the next hardware interrupt when waiting for input.
+pub fn yield_cpu() {
+    let _ = syscall::syscall0(SyscallNumber::Yield);
+}
+
+/// Reads a single byte from `FD_STDIN`, yielding cleanly via `hlt` while idle.
+pub fn read_byte_blocking() -> Result<u8, Errno> {
+    let mut byte = [0u8; 1];
+    loop {
+        match read(FD_STDIN, &mut byte) {
+            Ok(1) => return Ok(byte[0]),
+            Ok(_) | Err(Errno::WouldBlock) => yield_cpu(),
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+/// Interactive line editor reading from `FD_STDIN` with echo, `Backspace`
+/// (`\x08`/`\x7f`), and `Enter` (`\n`/`\r`). Returns the number of bytes stored.
+pub fn read_line(buf: &mut [u8]) -> usize {
+    let mut len = 0usize;
+    while let Ok(byte) = read_byte_blocking() {
+        match byte {
+            b'\n' | b'\r' => {
+                let _ = write(FD_STDOUT, b"\n");
+                break;
+            }
+            b'\x08' | 0x7f if len > 0 => {
+                len -= 1;
+                let _ = write(FD_STDOUT, b"\x08 \x08");
+            }
+            0x20..=0x7e if len < buf.len() => {
+                buf[len] = byte;
+                len += 1;
+                let _ = write(FD_STDOUT, &[byte]);
+            }
+            _ => {}
+        }
+    }
+    len
 }
 
 /// Safe owned view over a contiguous region allocated from the process heap via [`brk`].

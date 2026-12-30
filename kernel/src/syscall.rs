@@ -142,7 +142,7 @@ extern "C" fn syscall_dispatch(
     arg0: u64,
     arg1: u64,
     arg2: u64,
-    _arg3: u64,
+    arg3: u64,
     _arg4: u64,
 ) -> u64 {
     let Some(syscall) = SyscallNumber::from_u64(nr) else {
@@ -166,6 +166,10 @@ extern "C" fn syscall_dispatch(
             Ok(code) => code,
             Err(errno) => errno.to_syscall_ret(),
         },
+        SyscallNumber::ListDir => handle_list_dir(arg0, arg1, arg2, arg3),
+        SyscallNumber::Mkdir => handle_mkdir(arg0, arg1),
+        SyscallNumber::Unlink => handle_unlink(arg0, arg1),
+        SyscallNumber::Yield => handle_yield(),
         SyscallNumber::Exit => {
             // SAFETY: We are in Ring 0 handling `SyscallNumber::Exit` triggered
             // by an active Ring 3 context launched via `usermode::enter_user_mode`.
@@ -226,6 +230,7 @@ fn handle_read(fd: u64, ptr: u64, len: u64) -> u64 {
     if fd != FD_STDIN {
         return Errno::BadFileDescriptor.to_syscall_ret();
     }
+    keyboard::drain_scancodes_to_stdin();
     let mut count = 0usize;
     for slot in slice.iter_mut() {
         match keyboard::try_pop_stdin_byte() {
@@ -270,6 +275,56 @@ fn handle_spawn(path_ptr: u64, path_len: u64) -> u64 {
         Ok(pid) => pid.0,
         Err(errno) => errno.to_syscall_ret(),
     }
+}
+
+fn handle_list_dir(path_ptr: u64, path_len: u64, out_ptr: u64, out_len: u64) -> u64 {
+    let path = match read_user_path(path_ptr, path_len) {
+        Ok(p) => p,
+        Err(errno) => return errno.to_syscall_ret(),
+    };
+    let (validated_ptr, validated_len) = match validate_user_buffer_mut(out_ptr, out_len) {
+        Ok(valid) => valid,
+        Err(errno) => return errno.to_syscall_ret(),
+    };
+    // SAFETY: `validate_user_buffer_mut` verified user-space range and active
+    // `PRESENT | WRITABLE | USER_ACCESSIBLE` mappings across all 4 levels.
+    let dst = unsafe { core::slice::from_raw_parts_mut(validated_ptr, validated_len) };
+    match process::list_dir(&path, dst) {
+        Ok(written) => written as u64,
+        Err(errno) => errno.to_syscall_ret(),
+    }
+}
+
+fn handle_mkdir(path_ptr: u64, path_len: u64) -> u64 {
+    let path = match read_user_path(path_ptr, path_len) {
+        Ok(p) => p,
+        Err(errno) => return errno.to_syscall_ret(),
+    };
+    match process::create_dir(&path) {
+        Ok(()) => 0,
+        Err(errno) => errno.to_syscall_ret(),
+    }
+}
+
+fn handle_unlink(path_ptr: u64, path_len: u64) -> u64 {
+    let path = match read_user_path(path_ptr, path_len) {
+        Ok(p) => p,
+        Err(errno) => return errno.to_syscall_ret(),
+    };
+    match process::unlink(&path) {
+        Ok(()) => 0,
+        Err(errno) => errno.to_syscall_ret(),
+    }
+}
+
+fn handle_yield() -> u64 {
+    keyboard::drain_scancodes_to_stdin();
+    if !keyboard::has_stdin_bytes() {
+        x86_64::instructions::interrupts::enable_and_hlt();
+        x86_64::instructions::interrupts::disable();
+        keyboard::drain_scancodes_to_stdin();
+    }
+    0
 }
 
 // SAFETY: Entered exclusively via the `x86_64` `syscall` instruction with

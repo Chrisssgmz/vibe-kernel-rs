@@ -4,6 +4,21 @@ Historial cronológico de hitos aprobados del proyecto `rust-kernel`.
 
 ---
 
+## [Etapa 2 — Fase U3] — Consola/TTY Interactivo y Shell `/bin/sh` en Ring 3 (ABI v3) — 2026-12-30
+
+### Añadido
+- **ABI v3 (`abi/src/lib.rs`, 0 dependencias, 0 `unsafe`):** `ABI_VERSION = 3`, bandera `O_TRUNC = 8` y syscalls `ListDir = 11`, `Mkdir = 12`, `Unlink = 13` y `Yield = 14`.
+- **TTY, Teclado PS/2 y VFS en Ring 0 (`kernel/`):**
+  - Heap del kernel ampliado a `512 KiB` (128 páginas); `keyboard::init_queues()`, `drain_scancodes_to_stdin()` y `has_stdin_bytes()` activos desde `memory::init_kernel_memory`.
+  - Soporte TTY uniforme en `vga_buffer.rs` (`\x08` retroceso de cursor y `\x0c` limpieza de pantalla) y `SerialConsole` (`\x0c` → `\x1b[2J\x1b[H`); `FileSystem::truncate` en `RamFs` + soporte `O_TRUNC` en `process::open_file`.
+  - Operaciones de proceso `list_dir`, `create_dir`, `unlink` y `handle_yield` con `enable_and_hlt()` + `disable()` (espera interactiva sin *busy-spin*).
+- **Runtime `libos` y Shell `/bin/sh` (`userland/libos/`, `userland/sh/`):**
+  - `syscall4` (`r10`), wrappers seguros `list_dir`, `mkdir`, `unlink`, `yield_cpu`, `read_byte_blocking` y editor de línea interactivo `read_line` (eco, `Backspace` `\x08 \x08`, `Enter`).
+  - Binario ELF64 `/bin/sh` (0 `unsafe`) con prompt `rust-os> ` y comandos `help`, `ls`, `cat`, `write`, `mkdir`, `rm`, `echo`, `clear`, `uname`, `ticks`, `pid`, `run`/`/<path>` y `exit`, lanzado automáticamente al arrancar tras `/bin/init`.
+- **Pruebas (`kernel/tests/shell_tty.rs`):** 13.ª suite en QEMU validando VGA `\x08`/`\x0c`, `truncate`/directorios ABI v3 y sesión real guionizada de `/bin/sh` en Ring 3 con edición por `Backspace` y ejecución de `/bin/hello` (**13/13 suites en QEMU** + arranque interactivo verificado).
+
+---
+
 ## [Etapa 2 — Fase U2] — Procesos Aislados (`CR3` + PCB) y Syscalls Completas (ABI v2) — 2026-12-30
 
 ### Añadido
