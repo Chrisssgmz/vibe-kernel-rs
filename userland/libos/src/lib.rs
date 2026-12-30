@@ -4,8 +4,8 @@ use core::fmt;
 use core::panic::PanicInfo;
 
 pub use abi::{
-    ABI_VERSION, Errno, FD_STDERR, FD_STDIN, FD_STDOUT, O_CREATE, O_RDONLY, O_RDWR, O_TRUNC,
-    O_WRONLY, SyscallNumber, decode_syscall_ret,
+    ABI_VERSION, Errno, FD_INHERIT, FD_STDERR, FD_STDIN, FD_STDOUT, O_CREATE, O_RDONLY, O_RDWR,
+    O_TRUNC, O_WRONLY, SyscallNumber, decode_syscall_ret,
 };
 
 mod syscall;
@@ -71,10 +71,43 @@ pub fn spawn(path: &str) -> Result<u64, Errno> {
     decode_syscall_ret(raw)
 }
 
-/// Waits for and reaps child process `pid`, returning its exit code.
-pub fn waitpid(pid: u64) -> Result<u64, Errno> {
-    let raw = syscall::syscall1(SyscallNumber::WaitPid, pid);
+/// Spawns a child ELF process concurrently on the kernel's preemptive run queue,
+/// optionally redirecting its `FD_STDIN`/`FD_STDOUT` from the caller's FDs
+/// (pass [`FD_INHERIT`] to keep defaults).
+pub fn spawn_async(path: &str, stdin_fd: u64, stdout_fd: u64) -> Result<u64, Errno> {
+    let raw = syscall::syscall4(
+        SyscallNumber::SpawnAsync,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        stdin_fd,
+        stdout_fd,
+    );
     decode_syscall_ret(raw)
+}
+
+/// Creates an anonymous kernel IPC pipe, returning `(read_fd, write_fd)`.
+pub fn pipe() -> Result<(u64, u64), Errno> {
+    let mut fds = [0u64; 2];
+    let raw = syscall::syscall1(SyscallNumber::Pipe, fds.as_mut_ptr() as u64);
+    decode_syscall_ret(raw)?;
+    Ok((fds[0], fds[1]))
+}
+
+/// Requests an immediate clean machine shutdown (ACPI poweroff in QEMU).
+pub fn poweroff() -> ! {
+    syscall::syscall1_noreturn(SyscallNumber::PowerOff, 0)
+}
+
+/// Waits for and reaps child process `pid`, yielding cleanly while it is still
+/// running concurrently, and returns its exit code.
+pub fn waitpid(pid: u64) -> Result<u64, Errno> {
+    loop {
+        let raw = syscall::syscall1(SyscallNumber::WaitPid, pid);
+        match decode_syscall_ret(raw) {
+            Err(Errno::WouldBlock) => yield_cpu(),
+            other => return other,
+        }
+    }
 }
 
 /// Lists entries of directory `path` as newline-separated UTF-8 names into `buf`.

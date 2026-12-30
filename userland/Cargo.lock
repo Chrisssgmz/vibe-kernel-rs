@@ -4,32 +4,39 @@ version = 4
 
 [[package]]
 name = "abi"
-version = "0.4.0"
+version = "0.5.0"
 
 [[package]]
 name = "hello"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libos",
 ]
 
 [[package]]
 name = "init"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "libos",
 ]
 
 [[package]]
 name = "libos"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "abi",
 ]
 
 [[package]]
 name = "sh"
-version = "0.4.0"
+version = "0.5.0"
+dependencies = [
+ "libos",
+]
+
+[[package]]
+name = "upper"
+version = "0.5.0"
 dependencies = [
  "libos",
 ]

@@ -66,5 +66,5 @@ jobs:
       - name: Build bootimage (.bin)
         run: cargo bootimage --manifest-path kernel/Cargo.toml
 
-      - name: Run QEMU test suites (13/13)
+      - name: Run QEMU test suites (14/14)
         run: cargo test

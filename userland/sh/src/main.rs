@@ -2,8 +2,9 @@
 #![no_main]
 
 use libos::{
-    FD_STDOUT, O_CREATE, O_RDONLY, O_TRUNC, O_WRONLY, abi_version, clock_ticks, close, entry,
-    getpid, list_dir, mkdir, open, print, println, read, read_line, spawn, unlink, waitpid, write,
+    FD_INHERIT, FD_STDOUT, O_CREATE, O_RDONLY, O_TRUNC, O_WRONLY, abi_version, clock_ticks, close,
+    entry, getpid, list_dir, mkdir, open, pipe, poweroff, print, println, read, read_line, spawn,
+    spawn_async, unlink, waitpid, write,
 };
 
 entry!(main);
@@ -30,6 +31,8 @@ fn cmd_help() {
     println!("  ticks               Show PIT ticks & uptime");
     println!("  pid                 Show current shell PID");
     println!("  run <path>          Execute ELF binary in isolated CR3");
+    println!("  <p1> | <p2>         Run two ELF binaries connected via IPC pipe");
+    println!("  poweroff            Shut down machine (ACPI)");
     println!("  exit [code]         Exit shell");
 }
 
@@ -115,6 +118,64 @@ fn cmd_run(path: &str) {
     }
 }
 
+fn resolve_exec_path(expr: &str) -> Option<&str> {
+    let (cmd, rest) = split_first_word(expr);
+    if cmd == "run" && !rest.is_empty() {
+        Some(rest)
+    } else if cmd.starts_with('/') {
+        Some(cmd)
+    } else {
+        None
+    }
+}
+
+fn cmd_pipeline(left_expr: &str, right_expr: &str) {
+    let Some(left_path) = resolve_exec_path(left_expr) else {
+        println!("pipe: left side must be an ELF path (e.g. /bin/hello | /bin/upper)");
+        return;
+    };
+    let Some(right_path) = resolve_exec_path(right_expr) else {
+        println!("pipe: right side must be an ELF path (e.g. /bin/hello | /bin/upper)");
+        return;
+    };
+
+    let (read_fd, write_fd) = match pipe() {
+        Ok(fds) => fds,
+        Err(err) => {
+            println!("pipe: failed to create pipe: {err:?}");
+            return;
+        }
+    };
+
+    let left_pid = match spawn_async(left_path, FD_INHERIT, write_fd) {
+        Ok(pid) => pid,
+        Err(err) => {
+            let _ = close(read_fd);
+            let _ = close(write_fd);
+            println!("pipe: spawn {left_path}: {err:?}");
+            return;
+        }
+    };
+    let right_pid = match spawn_async(right_path, read_fd, FD_INHERIT) {
+        Ok(pid) => pid,
+        Err(err) => {
+            let _ = close(read_fd);
+            let _ = close(write_fd);
+            let _ = waitpid(left_pid);
+            println!("pipe: spawn {right_path}: {err:?}");
+            return;
+        }
+    };
+
+    // Parent closes both pipe ends so EOF propagates once `left_pid` exits.
+    let _ = close(read_fd);
+    let _ = close(write_fd);
+
+    let left_code = waitpid(left_pid);
+    let right_code = waitpid(right_pid);
+    println!("[sh] pipeline finished: {left_path}={left_code:?}, {right_path}={right_code:?}");
+}
+
 fn parse_u64(s: &str) -> Option<u64> {
     if s.is_empty() {
         return None;
@@ -145,6 +206,10 @@ fn main() -> u64 {
             println!("sh: invalid UTF-8 input");
             continue;
         };
+        if let Some((left, right)) = line.split_once('|') {
+            cmd_pipeline(left, right);
+            continue;
+        }
         let (cmd, rest) = split_first_word(line);
         match cmd {
             "" => {}
@@ -177,6 +242,10 @@ fn main() -> u64 {
             }
             "pid" => println!("{}", getpid()),
             "run" => cmd_run(rest),
+            "poweroff" => {
+                println!("[sh] powering off...");
+                poweroff();
+            }
             "exit" => {
                 let code = if rest.is_empty() {
                     0

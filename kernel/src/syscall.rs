@@ -170,11 +170,10 @@ extern "C" fn syscall_dispatch(
         SyscallNumber::Mkdir => handle_mkdir(arg0, arg1),
         SyscallNumber::Unlink => handle_unlink(arg0, arg1),
         SyscallNumber::Yield => handle_yield(),
-        SyscallNumber::Exit => {
-            // SAFETY: We are in Ring 0 handling `SyscallNumber::Exit` triggered
-            // by an active Ring 3 context launched via `usermode::enter_user_mode`.
-            unsafe { usermode::exit_from_user_mode(arg0) }
-        }
+        SyscallNumber::SpawnAsync => handle_spawn_async(arg0, arg1, arg2, arg3),
+        SyscallNumber::Pipe => handle_pipe(arg0),
+        SyscallNumber::PowerOff => crate::qemu::power_off(),
+        SyscallNumber::Exit => process::exit_current(arg0),
     }
 }
 
@@ -318,12 +317,43 @@ fn handle_unlink(path_ptr: u64, path_len: u64) -> u64 {
 }
 
 fn handle_yield() -> u64 {
+    process::request_yield_current();
     keyboard::drain_scancodes_to_stdin();
-    if !keyboard::has_stdin_bytes() {
+    if !process::has_ready_processes() && !keyboard::has_stdin_bytes() {
         x86_64::instructions::interrupts::enable_and_hlt();
         x86_64::instructions::interrupts::disable();
         keyboard::drain_scancodes_to_stdin();
     }
+    0
+}
+
+fn handle_spawn_async(path_ptr: u64, path_len: u64, stdin_fd: u64, stdout_fd: u64) -> u64 {
+    let path = match read_user_path(path_ptr, path_len) {
+        Ok(p) => p,
+        Err(errno) => return errno.to_syscall_ret(),
+    };
+    match process::spawn_async_from_vfs(&path, stdin_fd, stdout_fd) {
+        Ok(pid) => pid.0,
+        Err(errno) => errno.to_syscall_ret(),
+    }
+}
+
+fn handle_pipe(out_fds_ptr: u64) -> u64 {
+    let (validated_ptr, _) = match validate_user_buffer_mut(out_fds_ptr, 16) {
+        Ok(valid) => valid,
+        Err(errno) => return errno.to_syscall_ret(),
+    };
+    let (read_fd, write_fd) = match process::create_pipe_for_current() {
+        Ok(pair) => pair,
+        Err(errno) => return errno.to_syscall_ret(),
+    };
+    // SAFETY: `validate_user_buffer_mut(out_fds_ptr, 16)` verified user-space
+    // bounds and `PRESENT | WRITABLE | USER_ACCESSIBLE` mappings across all 4
+    // levels; writing two `u64` values as raw little-endian bytes avoids any
+    // alignment assumption on the Ring 3 pointer.
+    let dst = unsafe { core::slice::from_raw_parts_mut(validated_ptr, 16) };
+    dst[..8].copy_from_slice(&read_fd.to_le_bytes());
+    dst[8..16].copy_from_slice(&write_fd.to_le_bytes());
     0
 }
 

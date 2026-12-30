@@ -5,6 +5,48 @@ use x86_64::VirtAddr;
 
 use crate::gdt;
 
+/// Full saved x86_64 Ring 3 register state pushed by `timer_irq_entry` and
+/// restored by `iretq` during preemptive round-robin context switches.
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
+pub struct TrapFrame {
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub r11: u64,
+    pub r10: u64,
+    pub r9: u64,
+    pub r8: u64,
+    pub rbp: u64,
+    pub rdi: u64,
+    pub rsi: u64,
+    pub rdx: u64,
+    pub rcx: u64,
+    pub rbx: u64,
+    pub rax: u64,
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+}
+
+impl TrapFrame {
+    /// Constructs an initial clean Ring 3 context with all GPRs zeroed and `IF=1`.
+    pub fn new_user(entry: VirtAddr, user_stack_top: VirtAddr) -> Self {
+        let sel = gdt::selectors();
+        Self {
+            rip: entry.as_u64(),
+            cs: u64::from(sel.user_code.0),
+            rflags: 0x202,
+            rsp: user_stack_top.as_u64(),
+            ss: u64::from(sel.user_data.0),
+            ..Self::default()
+        }
+    }
+}
+
 /// Dedicated canonical lower-half virtual base in PML4 index 1 (512 GiB),
 /// completely disjoint from the kernel image (PML4 0) and kernel heap (PML4 136).
 pub const USER_REGION_BASE: u64 = 0x0000_0080_0000_0000;
@@ -148,5 +190,38 @@ unsafe extern "C" fn exit_user_mode_asm(_exit_code: u64, _saved_rsp: u64) -> ! {
         "pop rbp",
         "sti",
         "ret",
+    );
+}
+
+/// Switches `CR3` to `cr3_phys`, loads all 15 GPRs from `frame`, and enters
+/// Ring 3 via `iretq`.
+///
+/// # Safety
+/// - `frame` must point to a valid [`TrapFrame`] residing in kernel memory
+///   mapped identically across `cr3_phys` (e.g. Ring 0 stack).
+/// - `cr3_phys` must be a valid L4 page-table physical frame containing cloned
+///   kernel mappings plus the target Ring 3 process's user pages.
+#[unsafe(naked)]
+pub unsafe extern "C" fn resume_trap_frame(_frame: *const TrapFrame, _cr3_phys: u64) -> ! {
+    naked_asm!(
+        "cli",
+        "mov cr3, rsi",
+        "mov rsp, rdi",
+        "pop r15",
+        "pop r14",
+        "pop r13",
+        "pop r12",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rbp",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
+        "pop rbx",
+        "pop rax",
+        "iretq",
     );
 }
